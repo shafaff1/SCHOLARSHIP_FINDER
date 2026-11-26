@@ -1,5 +1,5 @@
 {
-  "installCommand": "cd frontend && npm install",
+  "installCommand": "rm -rf frontend/node_modules && cd frontend && npm ci --include=dev && node ./node_modules/esbuild/install.js",
   "buildCommand": "cd frontend && npm run build",
   "outputDirectory": "frontend/dist",
   "rewrites": [

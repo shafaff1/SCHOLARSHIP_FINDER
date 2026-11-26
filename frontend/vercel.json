@@ -1,4 +1,7 @@
 {
+  "installCommand": "rm -rf node_modules && npm ci --include=dev && node ./node_modules/esbuild/install.js",
+  "buildCommand": "npm run build",
+  "outputDirectory": "dist",
   "rewrites": [
     {
       "source": "/((?!api/).*)",
