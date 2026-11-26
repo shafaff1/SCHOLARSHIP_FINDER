@@ -1,0 +1,163 @@
+@import url('https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,300..700;1,300..700&family=DM+Sans:ital,opsz,wght@0,9..40,100..1000;1,9..40,100..1000&family=Montserrat:ital,wght@0,100..900;1,100..900&family=Playfair+Display:ital,wght@0,400..900;1,400..900&display=swap');
+@import "tailwindcss";
+
+@theme {
+  --color-canvas: #FBF6F6;
+  --color-olive: #6A7E3F;
+  --color-olive-deep: #4C5C2D;
+
+  --font-sans: "DM Sans", sans-serif;
+  --font-heading: "Montserrat", sans-serif;
+  --font-display: "Playfair Display", serif;
+  --font-serif: "Cormorant Garamond", serif;
+}
+
+:root {
+  --sf-canvas: #FBF6F6;
+  --sf-olive: #6A7E3F;
+  --sf-olive-deep: #4C5C2D;
+  --sf-surface-subtle: color-mix(in srgb, #6A7E3F 4.5%, #FBF6F6);
+  --sf-surface-soft: color-mix(in srgb, #6A7E3F 8.5%, #FBF6F6);
+  --sf-surface-muted: color-mix(in srgb, #4C5C2D 11%, #FBF6F6);
+  --sf-border: rgba(106, 126, 63, 0.22);
+  --sf-border-strong: rgba(76, 92, 45, 0.35);
+  --sf-shadow: 0 1px 2px rgba(76, 92, 45, 0.04), 0 8px 24px -8px rgba(76, 92, 45, 0.09);
+  --sf-shadow-hover: 0 4px 12px rgba(76, 92, 45, 0.08), 0 16px 32px -10px rgba(76, 92, 45, 0.14);
+}
+
+html,
+body,
+#root {
+  min-height: 100%;
+  background-color: #FBF6F6;
+  color: #4C5C2D;
+  font-family: "DM Sans", sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* Strictly restricted to the four approved fonts */
+.font-dm {
+  font-family: "DM Sans", sans-serif;
+}
+
+.font-montserrat {
+  font-family: "Montserrat", sans-serif;
+}
+
+.font-playfair {
+  font-family: "Playfair Display", serif;
+}
+
+.font-cormorant {
+  font-family: "Cormorant Garamond", serif;
+}
+
+/* Surface & elevation helpers derived strictly from #FBF6F6, #6A7E3F, #4C5C2D */
+.sf-surface {
+  background-color: #FBF6F6;
+  border: 1px solid rgba(106, 126, 63, 0.22);
+  box-shadow: var(--sf-shadow);
+}
+
+.sf-surface-tinted {
+  background-color: color-mix(in srgb, #6A7E3F 4.5%, #FBF6F6);
+  border: 1px solid rgba(106, 126, 63, 0.2);
+}
+
+.sf-surface-soft {
+  background-color: color-mix(in srgb, #6A7E3F 8.5%, #FBF6F6);
+  border: 1px solid rgba(106, 126, 63, 0.24);
+}
+
+.sf-card-interactive {
+  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 180ms ease;
+}
+
+.sf-card-interactive:hover {
+  transform: translateY(-2px);
+  box-shadow: var(--sf-shadow-hover);
+  border-color: rgba(106, 126, 63, 0.42);
+}
+
+.sf-olive-gradient {
+  background: linear-gradient(135deg, #6A7E3F 0%, #4C5C2D 100%);
+}
+
+.sf-canvas-gradient {
+  background: linear-gradient(
+    180deg,
+    #FBF6F6 0%,
+    color-mix(in srgb, #6A7E3F 5%, #FBF6F6) 100%
+  );
+}
+
+@keyframes sfPulseRing {
+  0% {
+    transform: scale(0.95);
+    opacity: 0.75;
+  }
+  70% {
+    transform: scale(1.7);
+    opacity: 0;
+  }
+  100% {
+    transform: scale(1.7);
+    opacity: 0;
+  }
+}
+
+.sf-agent-pulse {
+  position: relative;
+}
+
+.sf-agent-pulse::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 9999px;
+  background-color: #6A7E3F;
+  animation: sfPulseRing 2.1s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+@keyframes sfShimmer {
+  0% {
+    background-position: -200% 0;
+  }
+  100% {
+    background-position: 200% 0;
+  }
+}
+
+.sf-skeleton {
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, #6A7E3F 6%, #FBF6F6) 25%,
+    color-mix(in srgb, #6A7E3F 13%, #FBF6F6) 50%,
+    color-mix(in srgb, #6A7E3F 6%, #FBF6F6) 75%
+  );
+  background-size: 200% 100%;
+  animation: sfShimmer 1.6s ease-in-out infinite;
+}
+
+*:focus-visible {
+  outline: 2px solid #6A7E3F;
+  outline-offset: 2px;
+}
+
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+::-webkit-scrollbar-track {
+  background: #FBF6F6;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(106, 126, 63, 0.28);
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(76, 92, 45, 0.45);
+}
