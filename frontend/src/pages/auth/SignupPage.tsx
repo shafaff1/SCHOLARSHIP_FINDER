@@ -1,11 +1,16 @@
 import React, { useEffect, useState } from 'react';
-import { AlertCircle, ArrowRight, CheckCircle2, Mail } from 'lucide-react';
+import { AlertCircle, ArrowRight, Mail } from 'lucide-react';
 import { Link, useNavigate } from 'react-router-dom';
 import { AuthLayout } from '../../components/auth/AuthLayout';
 import { PasswordField } from '../../components/auth/PasswordField';
 import { Button, Input, Modal, useToast } from '../../components/ui';
 import { useAuth } from '../../context/AuthContext';
-import { api } from '../../lib/api';
+import {
+  formatSupabaseAuthError,
+  getSupabaseClient,
+  getSupabaseOnboardingStatus,
+  mapSupabaseUserToAuthUser,
+} from '../../lib/supabase';
 
 export function SignupPage() {
   const { user, onboardingCompleted, setAuthenticatedState } = useAuth();
@@ -20,10 +25,11 @@ export function SignupPage() {
   const [termsModalOpen, setTermsModalOpen] = useState(false);
 
   const [submitting, setSubmitting] = useState(false);
+  const [resending, setResending] = useState(false);
+  const [resendNotice, setResendNotice] = useState('');
   const [error, setError] = useState('');
   const [pendingVerify, setPendingVerify] = useState<{
     message: string;
-    devLink?: string;
     email: string;
   } | null>(null);
 
@@ -36,13 +42,26 @@ export function SignupPage() {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
+    setResendNotice('');
 
-    if (fullName.trim().length < 2) {
+    const trimmedName = fullName.trim();
+    const trimmedEmail = email.trim();
+
+    if (trimmedName.length < 2) {
       setError('Please enter your full name.');
       return;
     }
-    if (!email.trim()) {
+    if (!trimmedEmail) {
       setError('Please enter your email address.');
+      return;
+    }
+    if (
+      password.length < 8 ||
+      !/[A-Z]/.test(password) ||
+      !/[a-z]/.test(password) ||
+      !/\d/.test(password)
+    ) {
+      setError('Password must be at least 8 characters and include uppercase, lowercase, and a number.');
       return;
     }
     if (password !== confirmPassword) {
@@ -56,30 +75,81 @@ export function SignupPage() {
 
     setSubmitting(true);
     try {
-      const res = await api.auth.signup({
-        full_name: fullName.trim(),
-        email: email.trim(),
+      const supabase = getSupabaseClient();
+      const emailRedirectTo = `${window.location.origin}/verify-email`;
+      const { data, error: signUpError } = await supabase.auth.signUp({
+        email: trimmedEmail,
         password,
-        confirm_password: confirmPassword,
-        accept_terms: acceptTerms,
+        options: {
+          emailRedirectTo,
+          data: {
+            full_name: trimmedName,
+            terms_accepted: true,
+            terms_accepted_at: new Date().toISOString(),
+          },
+        },
       });
 
-      if (res.requires_verification) {
+      if (signUpError) {
+        setError(formatSupabaseAuthError(signUpError, 'Unable to create account.'));
+        return;
+      }
+
+      if (data.user && Array.isArray(data.user.identities) && data.user.identities.length === 0) {
+        setError('An account with this email already exists. Please sign in or reset your password.');
+        return;
+      }
+
+      if (!data.user) {
+        setError('Unable to create account. Please try again.');
+        return;
+      }
+
+      if (!data.session) {
         setPendingVerify({
-          message: res.message,
-          devLink: res.dev_verification_link,
-          email: email.trim(),
+          message:
+            'Account created. Please open the verification link in your email inbox before signing in.',
+          email: data.user.email || trimmedEmail,
         });
         notify('Account created. Check your email for the verification link.');
-      } else {
-        setAuthenticatedState(res.user, res.onboarding_completed);
-        notify('Account created! Complete your Indian student profile to see eligible awards.');
-        navigate('/profile?onboarding=1', { replace: true });
+        return;
       }
+
+      const mappedUser = mapSupabaseUserToAuthUser(data.user);
+      const isCompleted = getSupabaseOnboardingStatus(data.user);
+      setAuthenticatedState(mappedUser, isCompleted);
+      notify('Account created! Complete your Indian student profile to see eligible awards.');
+      navigate(isCompleted ? '/dashboard' : '/profile?onboarding=1', { replace: true });
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to create account.');
+      setError(formatSupabaseAuthError(err, 'Unable to create account.'));
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const handleResendVerification = async () => {
+    if (!pendingVerify || resending) return;
+    setResending(true);
+    setResendNotice('');
+    try {
+      const supabase = getSupabaseClient();
+      const { error: resendError } = await supabase.auth.resend({
+        type: 'signup',
+        email: pendingVerify.email,
+        options: {
+          emailRedirectTo: `${window.location.origin}/verify-email`,
+        },
+      });
+      if (resendError) {
+        setResendNotice(formatSupabaseAuthError(resendError, 'Could not resend verification email.'));
+        return;
+      }
+      setResendNotice('A fresh verification link has been sent to your email.');
+      notify('Verification email resent.');
+    } catch (err) {
+      setResendNotice(formatSupabaseAuthError(err, 'Could not resend verification email.'));
+    } finally {
+      setResending(false);
     }
   };
 
@@ -106,15 +176,17 @@ export function SignupPage() {
             <p className="text-xs sm:text-sm font-dm text-[#4C5C2D]/82 leading-relaxed">
               {pendingVerify.message} Sent to <strong>{pendingVerify.email}</strong>.
             </p>
-            {pendingVerify.devLink && (
-              <Link
-                to={pendingVerify.devLink}
-                className="inline-flex items-center gap-1.5 text-xs font-dm font-semibold text-[#6A7E3F] underline"
-              >
-                <CheckCircle2 className="w-3.5 h-3.5" />
-                Open local verification link
-              </Link>
+            {resendNotice && (
+              <p className="text-xs font-dm text-[#4C5C2D] leading-relaxed">{resendNotice}</p>
             )}
+            <button
+              type="button"
+              onClick={handleResendVerification}
+              disabled={resending}
+              className="text-xs font-dm font-semibold text-[#6A7E3F] hover:text-[#4C5C2D] underline cursor-pointer disabled:opacity-60"
+            >
+              {resending ? 'Sending verification email...' : 'Resend verification email'}
+            </button>
           </div>
           <Link to="/login" className="block">
             <Button variant="secondary" className="w-full">
