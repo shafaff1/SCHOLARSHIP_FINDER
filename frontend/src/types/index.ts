@@ -1,5 +1,30 @@
+export interface AuthUser {
+  id: string;
+  full_name: string;
+  email: string;
+  email_verified: boolean;
+  created_at: string;
+}
+
+export interface PublicOverview {
+  total_schemes: number;
+  verified_schemes: number;
+  featured: Array<{
+    id: string;
+    name: string;
+    provider: string;
+    scheme_category: string;
+    state_scope: string;
+    portal_name: string;
+    award_display: string;
+    deadline: string;
+    description: string;
+  }>;
+}
+
 export interface StudentProfile {
-  id: number;
+  user_id: string;
+  onboarding_completed: boolean;
   full_name: string;
   email: string;
   nationality: string;
@@ -11,12 +36,12 @@ export interface StudentProfile {
   degree_level: string;
   course: string;
   branch: string;
-  academic_year: number;
+  academic_year: number | null;
   semester: string;
-  marks_10th: number;
-  marks_12th: number;
-  cgpa: number;
-  family_income_inr: number;
+  marks_10th: number | null;
+  marks_12th: number | null;
+  cgpa: number | null;
+  family_income_inr: number | null;
   community_category: string;
   gender: string;
   disability_status: string;
@@ -182,7 +207,7 @@ export interface ApplicationItem {
 }
 
 export interface AutopilotConfig {
-  id: number;
+  user_id: string;
   active: boolean;
   min_award: number;
   target_degrees: string[];

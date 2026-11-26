@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -10,7 +11,7 @@ BASE_DIR = Path(__file__).resolve().parent
 DB_PATH = BASE_DIR / "scholarfind.db"
 UPLOAD_DIR = BASE_DIR / "uploads"
 
-SCHEMA_VERSION = "india_v2"
+SCHEMA_VERSION = "india_auth_v1"
 
 
 def utc_now_iso() -> str:
@@ -19,12 +20,6 @@ def utc_now_iso() -> str:
 
 def future_date_iso(days: int) -> str:
     return (datetime.now(timezone.utc) + timedelta(days=days)).strftime("%Y-%m-%d")
-
-
-def past_iso(hours: int = 0, minutes: int = 0) -> str:
-    return (
-        datetime.now(timezone.utc) - timedelta(hours=hours, minutes=minutes)
-    ).replace(microsecond=0).isoformat()
 
 
 def get_connection() -> sqlite3.Connection:
@@ -37,7 +32,6 @@ def get_connection() -> sqlite3.Connection:
 def init_db() -> None:
     UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
     with get_connection() as conn:
-        # Check schema version; rebuild cleanly if migrating from pre-India prototype
         meta_exists = conn.execute(
             "SELECT name FROM sqlite_master WHERE type='table' AND name='schema_meta'"
         ).fetchone()
@@ -53,9 +47,13 @@ def init_db() -> None:
                 DROP TABLE IF EXISTS agent_tasks;
                 DROP TABLE IF EXISTS autopilot_config;
                 DROP TABLE IF EXISTS applications;
+                DROP TABLE IF EXISTS user_saved_scholarships;
                 DROP TABLE IF EXISTS documents;
                 DROP TABLE IF EXISTS scholarships;
                 DROP TABLE IF EXISTS student_profile;
+                DROP TABLE IF EXISTS auth_tokens;
+                DROP TABLE IF EXISTS sessions;
+                DROP TABLE IF EXISTS users;
                 DROP TABLE IF EXISTS schema_meta;
                 """
             )
@@ -67,33 +65,67 @@ def init_db() -> None:
                 value TEXT NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS users (
+                id TEXT PRIMARY KEY,
+                full_name TEXT NOT NULL,
+                email TEXT NOT NULL UNIQUE,
+                password_hash TEXT NOT NULL,
+                email_verified INTEGER NOT NULL DEFAULT 0,
+                terms_accepted_at TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS sessions (
+                id TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                token_hash TEXT NOT NULL UNIQUE,
+                expires_at TEXT NOT NULL,
+                revoked_at TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL,
+                FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+            );
+
+            CREATE TABLE IF NOT EXISTS auth_tokens (
+                id TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                token_hash TEXT NOT NULL UNIQUE,
+                token_type TEXT NOT NULL,
+                expires_at TEXT NOT NULL,
+                used_at TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL,
+                FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+            );
+
             CREATE TABLE IF NOT EXISTS student_profile (
-                id INTEGER PRIMARY KEY CHECK (id = 1),
+                user_id TEXT PRIMARY KEY,
+                onboarding_completed INTEGER NOT NULL DEFAULT 0,
                 full_name TEXT NOT NULL,
                 email TEXT NOT NULL,
-                nationality TEXT NOT NULL,
-                state TEXT NOT NULL,
-                district TEXT NOT NULL,
-                college TEXT NOT NULL,
-                institution_type TEXT NOT NULL,
-                institution_recognition TEXT NOT NULL,
-                degree_level TEXT NOT NULL,
-                course TEXT NOT NULL,
-                branch TEXT NOT NULL,
-                academic_year INTEGER NOT NULL,
-                semester TEXT NOT NULL,
-                marks_10th REAL NOT NULL,
-                marks_12th REAL NOT NULL,
-                cgpa REAL NOT NULL,
-                family_income_inr INTEGER NOT NULL,
-                community_category TEXT NOT NULL,
-                gender TEXT NOT NULL,
+                nationality TEXT NOT NULL DEFAULT 'Indian',
+                state TEXT NOT NULL DEFAULT '',
+                district TEXT NOT NULL DEFAULT '',
+                college TEXT NOT NULL DEFAULT '',
+                institution_type TEXT NOT NULL DEFAULT '',
+                institution_recognition TEXT NOT NULL DEFAULT '',
+                degree_level TEXT NOT NULL DEFAULT '',
+                course TEXT NOT NULL DEFAULT '',
+                branch TEXT NOT NULL DEFAULT '',
+                academic_year INTEGER,
+                semester TEXT NOT NULL DEFAULT '',
+                marks_10th REAL,
+                marks_12th REAL,
+                cgpa REAL,
+                family_income_inr INTEGER,
+                community_category TEXT NOT NULL DEFAULT '',
+                gender TEXT NOT NULL DEFAULT '',
                 disability_status TEXT NOT NULL DEFAULT '',
                 first_graduate TEXT NOT NULL DEFAULT '',
                 special_category TEXT NOT NULL DEFAULT '',
-                certificates_available TEXT NOT NULL,
+                certificates_available TEXT NOT NULL DEFAULT '[]',
                 achievements TEXT NOT NULL DEFAULT '',
-                updated_at TEXT NOT NULL
+                updated_at TEXT NOT NULL,
+                FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
             );
 
             CREATE TABLE IF NOT EXISTS scholarships (
@@ -117,13 +149,22 @@ def init_db() -> None:
                 description TEXT NOT NULL,
                 criteria_json TEXT NOT NULL,
                 required_docs TEXT NOT NULL,
-                saved INTEGER NOT NULL DEFAULT 0,
                 featured INTEGER NOT NULL DEFAULT 0,
                 created_at TEXT NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS user_saved_scholarships (
+                user_id TEXT NOT NULL,
+                scholarship_id TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                PRIMARY KEY (user_id, scholarship_id),
+                FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+                FOREIGN KEY (scholarship_id) REFERENCES scholarships(id) ON DELETE CASCADE
+            );
+
             CREATE TABLE IF NOT EXISTS documents (
                 id TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL,
                 title TEXT NOT NULL,
                 category TEXT NOT NULL,
                 file_name TEXT NOT NULL,
@@ -134,12 +175,14 @@ def init_db() -> None:
                 verification_state TEXT NOT NULL,
                 expiry_date TEXT NOT NULL DEFAULT '',
                 uploaded_at TEXT NOT NULL,
-                notes TEXT NOT NULL DEFAULT ''
+                notes TEXT NOT NULL DEFAULT '',
+                FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
             );
 
             CREATE TABLE IF NOT EXISTS applications (
                 id TEXT PRIMARY KEY,
-                scholarship_id TEXT NOT NULL UNIQUE,
+                user_id TEXT NOT NULL,
+                scholarship_id TEXT NOT NULL,
                 status TEXT NOT NULL,
                 progress INTEGER NOT NULL,
                 portal_reference TEXT NOT NULL DEFAULT '',
@@ -149,11 +192,13 @@ def init_db() -> None:
                 checklist_json TEXT NOT NULL,
                 timeline_json TEXT NOT NULL,
                 updated_at TEXT NOT NULL,
+                UNIQUE (user_id, scholarship_id),
+                FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
                 FOREIGN KEY (scholarship_id) REFERENCES scholarships(id) ON DELETE CASCADE
             );
 
             CREATE TABLE IF NOT EXISTS autopilot_config (
-                id INTEGER PRIMARY KEY CHECK (id = 1),
+                user_id TEXT PRIMARY KEY,
                 active INTEGER NOT NULL DEFAULT 1,
                 min_award INTEGER NOT NULL DEFAULT 10000,
                 target_degrees TEXT NOT NULL,
@@ -164,12 +209,14 @@ def init_db() -> None:
                 auto_prepare_checklist INTEGER NOT NULL DEFAULT 1,
                 deadline_alert_days INTEGER NOT NULL DEFAULT 30,
                 scan_cadence TEXT NOT NULL DEFAULT 'Every 6 hours',
-                last_scan_at TEXT NOT NULL,
-                next_scan_at TEXT NOT NULL
+                last_scan_at TEXT NOT NULL DEFAULT '',
+                next_scan_at TEXT NOT NULL DEFAULT '',
+                FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
             );
 
             CREATE TABLE IF NOT EXISTS agent_tasks (
                 id TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL,
                 title TEXT NOT NULL,
                 description TEXT NOT NULL,
                 task_type TEXT NOT NULL,
@@ -177,84 +224,89 @@ def init_db() -> None:
                 status TEXT NOT NULL,
                 payload_json TEXT NOT NULL DEFAULT '{}',
                 created_at TEXT NOT NULL,
-                resolved_at TEXT NOT NULL DEFAULT ''
+                resolved_at TEXT NOT NULL DEFAULT '',
+                FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
             );
 
             CREATE TABLE IF NOT EXISTS agent_logs (
                 id TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL,
                 action_type TEXT NOT NULL,
                 action_title TEXT NOT NULL,
                 scholarship_name TEXT NOT NULL DEFAULT '',
                 scholarship_id TEXT NOT NULL DEFAULT '',
                 detail TEXT NOT NULL,
                 execution_status TEXT NOT NULL,
-                created_at TEXT NOT NULL
+                created_at TEXT NOT NULL,
+                FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
             );
+
+            CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
+            CREATE INDEX IF NOT EXISTS idx_documents_user ON documents(user_id);
+            CREATE INDEX IF NOT EXISTS idx_applications_user ON applications(user_id);
+            CREATE INDEX IF NOT EXISTS idx_tasks_user ON agent_tasks(user_id);
+            CREATE INDEX IF NOT EXISTS idx_logs_user ON agent_logs(user_id);
             """
         )
 
-        existing_profile = conn.execute("SELECT COUNT(*) FROM student_profile").fetchone()[0]
-        if existing_profile == 0:
-            conn.execute(
-                "INSERT OR REPLACE INTO schema_meta (key, value) VALUES ('version', ?)",
-                (SCHEMA_VERSION,),
-            )
-            _seed_data(conn)
+        conn.execute(
+            "INSERT OR REPLACE INTO schema_meta (key, value) VALUES ('version', ?)",
+            (SCHEMA_VERSION,),
+        )
+
+        existing_scholarships = conn.execute("SELECT COUNT(*) FROM scholarships").fetchone()[0]
+        if existing_scholarships == 0:
+            _seed_scholarships(conn)
 
 
-def _seed_data(conn: sqlite3.Connection) -> None:
+def create_user_workspace(conn: sqlite3.Connection, user_id: str, full_name: str, email: str) -> None:
+    """Initialize isolated profile, autopilot config, and initial real registration log for a new user."""
     now = utc_now_iso()
-
     conn.execute(
         """
         INSERT INTO student_profile (
-            id, full_name, email, nationality, state, district, college,
-            institution_type, institution_recognition, degree_level, course,
-            branch, academic_year, semester, marks_10th, marks_12th, cgpa,
-            family_income_inr, community_category, gender, disability_status,
-            first_graduate, special_category, certificates_available,
-            achievements, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            user_id, onboarding_completed, full_name, email, nationality, updated_at
+        ) VALUES (?, 0, ?, ?, 'Indian', ?)
+        """,
+        (user_id, full_name, email, now),
+    )
+    conn.execute(
+        """
+        INSERT INTO autopilot_config (
+            user_id, active, min_award, target_degrees, preferred_sources,
+            auto_discovery, auto_eligibility, auto_doc_check, auto_prepare_checklist,
+            deadline_alert_days, scan_cadence, last_scan_at, next_scan_at
+        ) VALUES (?, 1, 10000, ?, ?, 1, 1, 1, 1, 30, 'Every 6 hours', '', '')
         """,
         (
-            1,
-            "Kavya Natarajan",
-            "kavya.natarajan@annauniv.edu.in",
-            "Indian",
-            "Tamil Nadu",
-            "Chennai",
-            "College of Engineering, Guindy (Anna University)",
-            "Government",
-            "UGC / AICTE Recognized",
-            "UG",
-            "B.E.",
-            "Computer Science and Engineering",
-            2,
-            "Semester 4",
-            94.2,
-            91.8,
-            8.92,
-            220000,
-            "BC",
-            "Female",
-            "None",
-            "Yes",
+            user_id,
+            json.dumps(["UG", "PG", "Diploma"]),
+            json.dumps(["Government of India", "State Government", "Private & CSR", "NGO & Trust"]),
+        ),
+    )
+    conn.execute(
+        """
+        INSERT INTO agent_logs (
+            id, user_id, action_type, action_title, scholarship_name,
+            scholarship_id, detail, execution_status, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            f"log-{uuid.uuid4().hex[:10]}",
+            user_id,
+            "Eligibility Checked",
+            "Created isolated student workspace",
+            "Indian Student Profile",
             "",
-            json.dumps(
-                [
-                    "Income Certificate",
-                    "Community Certificate",
-                    "First Graduate Certificate",
-                    "Bonafide Certificate",
-                    "10th Marksheet",
-                    "12th Marksheet",
-                    "Bank Passbook",
-                ]
-            ),
-            "Department Top 5% Rank Holder (Semester 3); Smart India Hackathon Regional Finalist",
+            "Account registered. Complete your Indian academic profile to evaluate scholarship eligibility accurately.",
+            "Needs Action",
             now,
         ),
     )
+
+
+def _seed_scholarships(conn: sqlite3.Connection) -> None:
+    now = utc_now_iso()
 
     scholarships: list[dict[str, Any]] = [
         {
@@ -284,7 +336,6 @@ def _seed_data(conn: sqlite3.Connection) -> None:
                 {"id": "c5", "label": "AICTE / UGC Recognized Institution", "field": "institution_recognition", "op": "in", "value": ["UGC / AICTE Recognized", "AICTE Approved"], "weight": 15, "required": True},
             ],
             "required_docs": ["Aadhaar", "10th Marksheet", "12th Marksheet", "Income Certificate", "Admission Proof", "Bonafide Certificate", "Bank Passbook"],
-            "saved": 1,
             "featured": 1,
         },
         {
@@ -314,7 +365,6 @@ def _seed_data(conn: sqlite3.Connection) -> None:
                 {"id": "c5", "label": "Recognized Indian University / College", "field": "institution_recognition", "op": "in", "value": ["UGC / AICTE Recognized", "AICTE Approved", "UGC Recognized"], "weight": 10, "required": True},
             ],
             "required_docs": ["Aadhaar", "12th Marksheet", "Income Certificate", "Bonafide Certificate", "Bank Passbook", "Passport-size Photograph"],
-            "saved": 1,
             "featured": 1,
         },
         {
@@ -343,7 +393,6 @@ def _seed_data(conn: sqlite3.Connection) -> None:
                 {"id": "c4", "label": "Professional UG Course (B.E./B.Tech/MBBS)", "field": "course", "op": "in", "value": ["B.E.", "B.Tech", "MBBS"], "weight": 25, "required": True},
             ],
             "required_docs": ["First Graduate Certificate", "Domicile Certificate", "Community Certificate", "12th Marksheet", "Admission Proof", "Aadhaar"],
-            "saved": 1,
             "featured": 1,
         },
         {
@@ -372,7 +421,6 @@ def _seed_data(conn: sqlite3.Connection) -> None:
                 {"id": "c4", "label": "Government or Recognized College", "field": "institution_type", "op": "in", "value": ["Government", "Government-Aided", "Private Recognized"], "weight": 15, "required": True},
             ],
             "required_docs": ["Aadhaar", "Community Certificate", "Income Certificate", "Bonafide Certificate", "Semester Marksheets", "Bank Passbook"],
-            "saved": 0,
             "featured": 0,
         },
         {
@@ -401,7 +449,6 @@ def _seed_data(conn: sqlite3.Connection) -> None:
                 {"id": "c4", "label": "Annual Family Income <= ₹3,00,000", "field": "family_income_inr", "op": "lte", "value": 300000, "weight": 35, "required": True},
             ],
             "required_docs": ["10th Marksheet", "12th Marksheet", "Admission Proof", "Income Certificate", "Bonafide Certificate", "Bank Passbook", "Signature"],
-            "saved": 1,
             "featured": 0,
         },
         {
@@ -430,7 +477,6 @@ def _seed_data(conn: sqlite3.Connection) -> None:
                 {"id": "c4", "label": "Recognized Indian College", "field": "institution_recognition", "op": "in", "value": ["UGC / AICTE Recognized", "AICTE Approved", "UGC Recognized"], "weight": 20, "required": True},
             ],
             "required_docs": ["Admission Proof", "College ID", "Income Certificate", "12th Marksheet", "Semester Marksheets", "Bank Passbook", "Passport-size Photograph"],
-            "saved": 0,
             "featured": 0,
         },
         {
@@ -459,7 +505,6 @@ def _seed_data(conn: sqlite3.Connection) -> None:
                 {"id": "c4", "label": "Annual Family Income <= ₹15,00,000", "field": "family_income_inr", "op": "lte", "value": 1500000, "weight": 25, "required": True},
             ],
             "required_docs": ["10th Marksheet", "12th Marksheet", "Bonafide Certificate", "Income Certificate", "Passport-size Photograph", "Bank Account Details"],
-            "saved": 0,
             "featured": 0,
         },
         {
@@ -488,7 +533,6 @@ def _seed_data(conn: sqlite3.Connection) -> None:
                 {"id": "c4", "label": "Swanath Eligible Special Category", "field": "special_category", "op": "non_empty", "value": True, "weight": 35, "required": True},
             ],
             "required_docs": ["Aadhaar", "10th Marksheet", "12th Marksheet", "Income Certificate", "Bonafide Certificate", "Bank Passbook"],
-            "saved": 0,
             "featured": 0,
         },
         {
@@ -516,7 +560,6 @@ def _seed_data(conn: sqlite3.Connection) -> None:
                 {"id": "c3", "label": "Annual Family Income <= ₹2,50,000", "field": "family_income_inr", "op": "lte", "value": 250000, "weight": 30, "required": True},
             ],
             "required_docs": ["Aadhaar", "Caste Certificate", "Income Certificate", "Bonafide Certificate", "College ID", "Previous Academic Records", "Bank Passbook"],
-            "saved": 0,
             "featured": 0,
         },
         {
@@ -544,7 +587,6 @@ def _seed_data(conn: sqlite3.Connection) -> None:
                 {"id": "c3", "label": "Annual Family Income <= ₹2,50,000", "field": "family_income_inr", "op": "lte", "value": 250000, "weight": 30, "required": True},
             ],
             "required_docs": ["Disability Certificate", "Aadhaar", "Income Certificate", "Bonafide Certificate", "Previous Academic Records", "Bank Passbook"],
-            "saved": 0,
             "featured": 0,
         },
         {
@@ -572,7 +614,6 @@ def _seed_data(conn: sqlite3.Connection) -> None:
                 {"id": "c3", "label": "UG Degree Enrollment", "field": "degree_level", "op": "eq", "value": "UG", "weight": 25, "required": True},
             ],
             "required_docs": ["Domicile Certificate", "Income Certificate", "12th Marksheet", "Bonafide Certificate", "Aadhaar", "Bank Passbook"],
-            "saved": 0,
             "featured": 0,
         },
         {
@@ -599,7 +640,6 @@ def _seed_data(conn: sqlite3.Connection) -> None:
                 {"id": "c2", "label": "CGPA >= 8.0", "field": "cgpa", "op": "gte", "value": 8.0, "weight": 50, "required": True},
             ],
             "required_docs": ["College ID", "Semester Marksheets"],
-            "saved": 0,
             "featured": 0,
         },
         {
@@ -627,7 +667,6 @@ def _seed_data(conn: sqlite3.Connection) -> None:
                 {"id": "c3", "label": "Class 12 Marks >= 90%", "field": "marks_12th", "op": "gte", "value": 90, "weight": 30, "required": True},
             ],
             "required_docs": ["12th Marksheet", "Bonafide Certificate", "Bank Passbook"],
-            "saved": 0,
             "featured": 0,
         },
     ]
@@ -640,8 +679,8 @@ def _seed_data(conn: sqlite3.Connection) -> None:
                 official_url, submission_mode, degree_levels, courses, fields,
                 award_amount, award_display, deadline, verified_source,
                 source_domain, renewal_rule, description, criteria_json,
-                required_docs, saved, featured, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                required_docs, featured, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 s["id"],
@@ -664,431 +703,8 @@ def _seed_data(conn: sqlite3.Connection) -> None:
                 s["description"],
                 json.dumps(s["criteria"]),
                 json.dumps(s["required_docs"]),
-                s["saved"],
                 s["featured"],
                 now,
-            ),
-        )
-
-    docs = [
-        {
-            "id": "doc-12th",
-            "title": "Class 12 / HSC Marksheet (Tamil Nadu State Board)",
-            "category": "12th Marksheet",
-            "file_name": "Kavya_Natarajan_HSC_Marksheet.pdf",
-            "file_size": 392400,
-            "mime_type": "application/pdf",
-            "content_preview": "Directorate of Government Examinations, Tamil Nadu — Higher Secondary Certificate\nCandidate: Kavya Natarajan\nPercentage: 91.8% (551 / 600)\nMathematics: 96 | Physics: 92 | Chemistry: 90 | Computer Science: 97",
-            "verification_state": "Verified",
-            "expiry_date": "",
-            "uploaded_at": past_iso(hours=72),
-            "notes": "Verified against DigiLocker academic record.",
-        },
-        {
-            "id": "doc-10th",
-            "title": "Class 10 / SSLC Certificate & Marksheet",
-            "category": "10th Marksheet",
-            "file_name": "Kavya_Natarajan_SSLC_Record.pdf",
-            "file_size": 318000,
-            "mime_type": "application/pdf",
-            "content_preview": "Tamil Nadu SSLC Board Examination Record\nCandidate: Kavya Natarajan\nAggregate Percentage: 94.2% (471 / 500)\nStatus: Passed in First Attempt",
-            "verification_state": "Verified",
-            "expiry_date": "",
-            "uploaded_at": past_iso(hours=96),
-            "notes": "Required for AICTE Pragati and FFE verification.",
-        },
-        {
-            "id": "doc-income",
-            "title": "Revenue Dept. Family Annual Income Certificate",
-            "category": "Income Certificate",
-            "file_name": "TN_eSevai_Income_Cert_2026.pdf",
-            "file_size": 244100,
-            "mime_type": "application/pdf",
-            "content_preview": "Government of Tamil Nadu — Revenue Department (e-Sevai)\nCertified Annual Family Income: ₹2,20,000\nDistrict: Chennai\nSigned digitally by Tahsildar.",
-            "verification_state": "Verified",
-            "expiry_date": future_date_iso(45),
-            "uploaded_at": past_iso(hours=40),
-            "notes": "Valid for FY 2026-27 NSP & TN SSP schemes; renew within 45 days.",
-        },
-        {
-            "id": "doc-community",
-            "title": "Tamil Nadu Community Certificate (BC)",
-            "category": "Community Certificate",
-            "file_name": "TN_Community_Certificate_BC.pdf",
-            "file_size": 215000,
-            "mime_type": "application/pdf",
-            "content_preview": "Government of Tamil Nadu — Community Certificate\nHolder: Kavya Natarajan\nCategory: Backward Class (BC)\nIssued via e-Sevai Portal.",
-            "verification_state": "Verified",
-            "expiry_date": "",
-            "uploaded_at": past_iso(hours=80),
-            "notes": "Digitally verified by Revenue Authority.",
-        },
-        {
-            "id": "doc-first-grad",
-            "title": "First-Generation Graduate Certificate",
-            "category": "First Graduate Certificate",
-            "file_name": "TN_First_Graduate_Cert.pdf",
-            "file_size": 198400,
-            "mime_type": "application/pdf",
-            "content_preview": "Government of Tamil Nadu — First Graduate Certificate\nConfirms applicant is the first graduate in the family eligible for professional degree tuition fee concession.",
-            "verification_state": "Verified",
-            "expiry_date": "",
-            "uploaded_at": past_iso(hours=64),
-            "notes": "Verified for Anna University tuition waiver.",
-        },
-        {
-            "id": "doc-bonafide",
-            "title": "Bonafide Student Certificate (CEG Anna University)",
-            "category": "Bonafide Certificate",
-            "file_name": "CEG_Bonafide_Sem4_2026.pdf",
-            "file_size": 182300,
-            "mime_type": "application/pdf",
-            "content_preview": "College of Engineering, Guindy — Anna University, Chennai\nBonafide Certificate: Kavya Natarajan is a regular student of B.E. Computer Science and Engineering (Year 2 / Semester 4).",
-            "verification_state": "Verified",
-            "expiry_date": future_date_iso(120),
-            "uploaded_at": past_iso(hours=24),
-            "notes": "Signed by Dean & College Nodal Officer.",
-        },
-        {
-            "id": "doc-passbook",
-            "title": "Bank Passbook Front Page (NPCI / Aadhaar Seeded)",
-            "category": "Bank Passbook",
-            "file_name": "SBI_Student_Account_Passbook_Masked.pdf",
-            "file_size": 274000,
-            "mime_type": "application/pdf",
-            "content_preview": "Protected Bank Record (Account No. masked XXXX-XXXX-4821)\nIFSC: SBIN0006463 (Guindy Campus Branch)\nDBT / Aadhaar Seeding: Confirmed Active for PFMS Transfers.",
-            "verification_state": "Verified",
-            "expiry_date": "",
-            "uploaded_at": past_iso(hours=16),
-            "notes": "Account number masked for privacy; DBT seeding verified for NSP.",
-        },
-        {
-            "id": "doc-admission",
-            "title": "TNEA Counseling Allotment & Admission Proof",
-            "category": "Admission Proof",
-            "file_name": "TNEA_2025_CEG_Allotment_Order.pdf",
-            "file_size": 308500,
-            "mime_type": "application/pdf",
-            "content_preview": "Directorate of Technical Education (DoTE), Tamil Nadu\nAllotted Institution: College of Engineering, Guindy (Anna University)\nCourse: B.E. Computer Science and Engineering (Government Quota).",
-            "verification_state": "Verified",
-            "expiry_date": "",
-            "uploaded_at": past_iso(hours=30),
-            "notes": "Verified Government Quota admission order.",
-        },
-        {
-            "id": "doc-aadhaar",
-            "title": "Masked Aadhaar / VID Confirmation (For NSP OTR Only)",
-            "category": "Aadhaar",
-            "file_name": "Masked_Aadhaar_VID_NSP.pdf",
-            "file_size": 164200,
-            "mime_type": "application/pdf",
-            "content_preview": "Protected Identity Document (Aadhaar digits masked XXXX-XXXX-9104)\nStored privately in encrypted local vault strictly for NSP One-Time Registration (OTR) e-KYC.",
-            "verification_state": "Verified",
-            "expiry_date": "",
-            "uploaded_at": past_iso(hours=36),
-            "notes": "Masked VID stored privately; never exposed publicly.",
-        },
-        {
-            "id": "doc-sem3",
-            "title": "Anna University Semester 3 Marksheet",
-            "category": "Semester Marksheets",
-            "file_name": "AnnaUniv_Sem3_GradeSheet.pdf",
-            "file_size": 228000,
-            "mime_type": "application/pdf",
-            "content_preview": "Anna University Chennai — Semester 3 Statement of Grades\nSGPA: 9.04 | Cumulative CGPA: 8.92 | Arrears: Nil.",
-            "verification_state": "Pending Review",
-            "expiry_date": "",
-            "uploaded_at": past_iso(hours=12),
-            "notes": "Awaiting provisional controller seal confirmation for TN SSP upload.",
-        },
-    ]
-
-    for d in docs:
-        conn.execute(
-            """
-            INSERT INTO documents (
-                id, title, category, file_name, file_size, mime_type,
-                content_preview, stored_path, verification_state, expiry_date,
-                uploaded_at, notes
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                d["id"],
-                d["title"],
-                d["category"],
-                d["file_name"],
-                d["file_size"],
-                d["mime_type"],
-                d["content_preview"],
-                "",
-                d["verification_state"],
-                d["expiry_date"],
-                d["uploaded_at"],
-                d["notes"],
-            ),
-        )
-
-    applications = [
-        {
-            "id": "app-pragati",
-            "scholarship_id": "sch-aicte-pragati",
-            "status": "Ready for Manual Portal Submission",
-            "progress": 86,
-            "portal_reference": "",
-            "submitted_at": "",
-            "next_action": "Upload Admission Proof & Aadhaar on scholarships.gov.in (manual NSP submission required)",
-            "notes": "NSP does not support automated API filing; complete OTR login on scholarships.gov.in using prepared checklist.",
-            "checklist": [
-                {"id": "chk-1", "label": "Confirm AICTE Pragati eligibility & ₹8,00,000 income cap", "category": "Eligibility", "completed": True},
-                {"id": "chk-2", "label": "Attach 10th & 12th Marksheets", "category": "12th Marksheet", "completed": True},
-                {"id": "chk-3", "label": "Attach Verified e-Sevai Income Certificate (₹2,20,000)", "category": "Income Certificate", "completed": True},
-                {"id": "chk-4", "label": "Attach CEG Bonafide Certificate", "category": "Bonafide Certificate", "completed": True},
-                {"id": "chk-5", "label": "Confirm Bank Passbook DBT Seeding", "category": "Bank Passbook", "completed": True},
-                {"id": "chk-6", "label": "Upload TNEA Admission Proof & Aadhaar on NSP Portal", "category": "Admission Proof", "completed": False},
-                {"id": "chk-7", "label": "Submit manually on scholarships.gov.in & record NSP Application ID", "category": "Manual Submission", "completed": False},
-            ],
-            "timeline": [
-                {"stage": "Scheme Verified", "date": future_date_iso(-8), "status": "completed", "detail": "Matched AICTE Pragati criteria on National Scholarship Portal (NSP)."},
-                {"stage": "Eligibility Confirmed", "date": future_date_iso(-6), "status": "completed", "detail": "Female + B.E. + ₹2,20,000 income verified (100% eligible)."},
-                {"stage": "Documents Assembled", "date": future_date_iso(-2), "status": "current", "detail": "5 of 7 checklist items ready; Admission Proof pending upload."},
-                {"stage": "Manual Portal Submission", "date": future_date_iso(18), "status": "upcoming", "detail": "Student must log in to scholarships.gov.in and submit manually."},
-            ],
-        },
-        {
-            "id": "app-tn-first-grad",
-            "scholarship_id": "sch-tn-first-grad",
-            "status": "Documents Ready",
-            "progress": 67,
-            "portal_reference": "",
-            "submitted_at": "",
-            "next_action": "Attach Domicile Certificate & submit via TN SSP / College Nodal Officer",
-            "notes": "First Graduate Certificate and Community Certificate verified.",
-            "checklist": [
-                {"id": "chk-1", "label": "Confirm Tamil Nadu domicile & First Graduate status", "category": "Eligibility", "completed": True},
-                {"id": "chk-2", "label": "Attach First Graduate Certificate", "category": "First Graduate Certificate", "completed": True},
-                {"id": "chk-3", "label": "Attach BC Community Certificate & 12th Marksheet", "category": "Community Certificate", "completed": True},
-                {"id": "chk-4", "label": "Attach Domicile / Nativity Certificate", "category": "Domicile Certificate", "completed": False},
-                {"id": "chk-5", "label": "Attach TNEA Allotment / Admission Proof", "category": "Admission Proof", "completed": False},
-                {"id": "chk-6", "label": "Complete manual verification at TN SSP & college office", "category": "Manual Submission", "completed": False},
-            ],
-            "timeline": [
-                {"stage": "Scheme Verified", "date": future_date_iso(-10), "status": "completed", "detail": "Verified on ssp.tn.gov.in for B.E. Engineering."},
-                {"stage": "Certificates Checked", "date": future_date_iso(-4), "status": "completed", "detail": "First Graduate & Community certificates verified."},
-                {"stage": "Remaining Documents", "date": future_date_iso(5), "status": "current", "detail": "Add Domicile Certificate & TNEA Admission Proof to Vault."},
-                {"stage": "Manual Portal Submission", "date": future_date_iso(14), "status": "upcoming", "detail": "Submit through Tamil Nadu SSP and college nodal desk."},
-            ],
-        },
-        {
-            "id": "app-ffe",
-            "scholarship_id": "sch-ffe-india",
-            "status": "Drafting",
-            "progress": 50,
-            "portal_reference": "",
-            "submitted_at": "",
-            "next_action": "Upload scanned Signature & Admission Proof, then apply on ffe.org",
-            "notes": "91.8% Class 12 score and ₹2,20,000 income satisfy FFE Engineering requirements.",
-            "checklist": [
-                {"id": "chk-1", "label": "Verify B.E. course, 12th >= 70%, income <= ₹3,00,000", "category": "Eligibility", "completed": True},
-                {"id": "chk-2", "label": "Attach 10th, 12th Marksheets & Income Certificate", "category": "12th Marksheet", "completed": True},
-                {"id": "chk-3", "label": "Attach Bonafide Certificate", "category": "Bonafide Certificate", "completed": True},
-                {"id": "chk-4", "label": "Upload Student Signature scan", "category": "Signature", "completed": False},
-                {"id": "chk-5", "label": "Upload TNEA Admission Proof", "category": "Admission Proof", "completed": False},
-                {"id": "chk-6", "label": "Submit manually on ffe.org portal", "category": "Manual Submission", "completed": False},
-            ],
-            "timeline": [
-                {"stage": "Scheme Verified", "date": future_date_iso(-5), "status": "completed", "detail": "Verified official NGO engineering trust criteria."},
-                {"stage": "Document Checklist Active", "date": future_date_iso(-1), "status": "current", "detail": "Upload Signature and Admission Proof before filing on ffe.org."},
-                {"stage": "Manual Portal Submission", "date": future_date_iso(30), "status": "upcoming", "detail": "Complete online form at ffe.org and facilitator verification."},
-            ],
-        },
-    ]
-
-    for a in applications:
-        conn.execute(
-            """
-            INSERT INTO applications (
-                id, scholarship_id, status, progress, portal_reference, submitted_at,
-                next_action, notes, checklist_json, timeline_json, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                a["id"],
-                a["scholarship_id"],
-                a["status"],
-                a["progress"],
-                a["portal_reference"],
-                a["submitted_at"],
-                a["next_action"],
-                a["notes"],
-                json.dumps(a["checklist"]),
-                json.dumps(a["timeline"]),
-                now,
-            ),
-        )
-
-    conn.execute(
-        """
-        INSERT INTO autopilot_config (
-            id, active, min_award, target_degrees, preferred_sources, auto_discovery,
-            auto_eligibility, auto_doc_check, auto_prepare_checklist,
-            deadline_alert_days, scan_cadence, last_scan_at, next_scan_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """,
-        (
-            1,
-            1,
-            15000,
-            json.dumps(["UG"]),
-            json.dumps(["Government of India", "State Government", "Private & CSR", "NGO & Trust"]),
-            1,
-            1,
-            1,
-            1,
-            30,
-            "Every 6 hours",
-            past_iso(hours=1, minutes=45),
-            (datetime.now(timezone.utc) + timedelta(hours=4, minutes=15)).replace(microsecond=0).isoformat(),
-        ),
-    )
-
-    tasks = [
-        {
-            "id": "task-tn-bcmbc-prep",
-            "title": "Prepare Checklist for Tamil Nadu BC / MBC / DNC Post-Matric Scheme",
-            "description": "Autopilot verified 100% eligibility (Tamil Nadu domicile, BC category, ₹2,20,000 income <= ₹2,50,000 cap) with 22 days before deadline. Approve to initialize checklist for manual TN SSP filing.",
-            "task_type": "application",
-            "scholarship_id": "sch-tn-bcmbc",
-            "status": "awaiting_approval",
-            "payload": {"scholarship_id": "sch-tn-bcmbc", "action": "create_application"},
-            "created_at": past_iso(hours=1, minutes=20),
-            "resolved_at": "",
-        },
-        {
-            "id": "task-hdfc-bookmark",
-            "title": "Shortlist HDFC Bank Parivartan's ECSS Programme (₹75,000)",
-            "description": "Meets ₹2,50,000 income cap and 55%+ HSC requirement. Approve to save to shortlist and sync Document Vault checklist.",
-            "task_type": "discovery",
-            "scholarship_id": "sch-hdfc-ecss",
-            "status": "awaiting_approval",
-            "payload": {"scholarship_id": "sch-hdfc-ecss", "action": "save_scholarship"},
-            "created_at": past_iso(hours=2, minutes=10),
-            "resolved_at": "",
-        },
-        {
-            "id": "task-sem3-verify",
-            "title": "Verify Semester 3 Marksheet Seal for TN SSP Upload",
-            "description": "AnnaUniv_Sem3_GradeSheet.pdf is currently Pending Review. Approve once verified against Anna University portal for BC/MBC/DNC Post-Matric submission.",
-            "task_type": "document",
-            "scholarship_id": "sch-tn-bcmbc",
-            "status": "awaiting_approval",
-            "payload": {"document_id": "doc-sem3", "action": "verify_document"},
-            "created_at": past_iso(hours=3),
-            "resolved_at": "",
-        },
-        {
-            "id": "task-csss-checked",
-            "title": "Linked HSC & Income Certificates to NSP Central Sector Packet",
-            "description": "Verified 91.8% HSC marks against the 80% CSSS threshold and ₹2,20,000 income against the ₹4,50,000 cap.",
-            "task_type": "eligibility",
-            "scholarship_id": "sch-nsp-csss",
-            "status": "completed",
-            "payload": {},
-            "created_at": past_iso(hours=5),
-            "resolved_at": past_iso(hours=5),
-        },
-    ]
-
-    for t in tasks:
-        conn.execute(
-            """
-            INSERT INTO agent_tasks (
-                id, title, description, task_type, scholarship_id,
-                status, payload_json, created_at, resolved_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                t["id"],
-                t["title"],
-                t["description"],
-                t["task_type"],
-                t["scholarship_id"],
-                t["status"],
-                json.dumps(t["payload"]),
-                t["created_at"],
-                t["resolved_at"],
-            ),
-        )
-
-    logs = [
-        {
-            "id": "log-1",
-            "action_type": "Autopilot Scan",
-            "action_title": "Completed Indian scholarship & portal sweep",
-            "scholarship_name": "13 Indian Schemes",
-            "scholarship_id": "",
-            "detail": "Evaluated NSP, AICTE, UGC, Tamil Nadu SSP, CSR, and NGO schemes against Tamil Nadu UG B.E. profile (₹2,20,000 annual income).",
-            "execution_status": "Completed",
-            "created_at": past_iso(hours=1, minutes=45),
-        },
-        {
-            "id": "log-2",
-            "action_type": "Eligibility Checked",
-            "action_title": "Confirmed 100% match for TN BC/MBC/DNC Post-Matric",
-            "scholarship_name": "Tamil Nadu BC / MBC / DNC Post-Matric Scholarship",
-            "scholarship_id": "sch-tn-bcmbc",
-            "detail": "Tamil Nadu domicile, BC category, and ₹2,20,000 family income verified; queued checklist preparation for approval.",
-            "execution_status": "Needs Action",
-            "created_at": past_iso(hours=1, minutes=40),
-        },
-        {
-            "id": "log-3",
-            "action_type": "Documents Analyzed",
-            "action_title": "Audited Indian Document Vault against NSP & TN SSP requirements",
-            "scholarship_name": "AICTE Pragati Scholarship Scheme for Girl Students",
-            "scholarship_id": "sch-aicte-pragati",
-            "detail": "Income, 10th, 12th, and Bonafide certificates verified; Bank Passbook pending IFSC check and Admission Proof missing.",
-            "execution_status": "Flagged",
-            "created_at": past_iso(hours=2, minutes=30),
-        },
-        {
-            "id": "log-4",
-            "action_type": "Scholarship Investigated",
-            "action_title": "Flagged unverified external notice",
-            "scholarship_name": "Southern Engineering Alumni Bursary (Unverified Notice)",
-            "scholarship_id": "sch-regional-trust-unverified",
-            "detail": "Marked 'Not verified' because no official trust registry or verified domain URL was found.",
-            "execution_status": "Flagged",
-            "created_at": past_iso(hours=4),
-        },
-        {
-            "id": "log-5",
-            "action_type": "Scholarship Investigated",
-            "action_title": "Marked expired cycle closed",
-            "scholarship_name": "INSPIRE Scholarship for Higher Education (Previous Cycle)",
-            "scholarship_id": "sch-closed-merit-cycle",
-            "detail": "Application deadline passed 6 days ago; automatically classified as Expired.",
-            "execution_status": "Completed",
-            "created_at": past_iso(hours=6),
-        },
-    ]
-
-    for log in logs:
-        conn.execute(
-            """
-            INSERT INTO agent_logs (
-                id, action_type, action_title, scholarship_name,
-                scholarship_id, detail, execution_status, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                log["id"],
-                log["action_type"],
-                log["action_title"],
-                log["scholarship_name"],
-                log["scholarship_id"],
-                log["detail"],
-                log["execution_status"],
-                log["created_at"],
             ),
         )
     conn.commit()

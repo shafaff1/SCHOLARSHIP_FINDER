@@ -8,13 +8,16 @@ import {
   FolderLock,
   GraduationCap,
   LayoutDashboard,
+  LogOut,
   Menu,
   Scale,
   UserCheck,
   X,
 } from 'lucide-react';
-import { Link, NavLink, useLocation } from 'react-router-dom';
+import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
+import { useAuth } from '../../context/AuthContext';
 import { StatusIndicator } from '../ui/Badge';
+import { useToast } from '../ui/Toast';
 
 interface NavItem {
   to: string;
@@ -33,7 +36,7 @@ const primaryNav: NavItem[] = [
 const intelligenceNav: NavItem[] = [
   { to: '/autopilot', label: 'Autopilot Agent', icon: <Bot className="w-4 h-4" /> },
   { to: '/activity', label: 'Activity Log', icon: <Activity className="w-4 h-4" /> },
-  { to: '/profile', label: 'Student Profile', icon: <UserCheck className="w-4 h-4" /> },
+  { to: '/profile', label: 'Profile & Security', icon: <UserCheck className="w-4 h-4" /> },
 ];
 
 export function BrandLogo({ compact = false }: { compact?: boolean }) {
@@ -61,7 +64,7 @@ export function AppShell({
   subtitle,
   actions,
   autopilotActive = true,
-  studentName = 'Kavya Natarajan',
+  studentName,
   children,
 }: {
   title: string;
@@ -73,6 +76,19 @@ export function AppShell({
 }) {
   const [mobileOpen, setMobileOpen] = useState(false);
   const location = useLocation();
+  const navigate = useNavigate();
+  const { user, logout } = useAuth();
+  const { notify } = useToast();
+
+  const displayName = studentName || user?.full_name || 'Student';
+  const displayEmail = user?.email || '';
+
+  const handleLogout = async () => {
+    setMobileOpen(false);
+    await logout();
+    notify('Signed out safely.');
+    navigate('/login', { replace: true });
+  };
 
   const renderLink = (item: NavItem) => {
     const isActive =
@@ -146,23 +162,36 @@ export function AppShell({
           </p>
         </Link>
 
-        <Link
-          to="/profile"
-          onClick={() => setMobileOpen(false)}
-          className="flex items-center gap-2.5 px-2 py-1.5 rounded-lg hover:bg-[#6A7E3F]/10 transition"
-        >
-          <div className="w-8 h-8 rounded-full bg-[#4C5C2D] text-[#FBF6F6] flex items-center justify-center text-xs font-montserrat font-bold shrink-0">
-            {studentName
-              .split(' ')
-              .map((n) => n[0])
-              .slice(0, 2)
-              .join('')}
-          </div>
-          <div className="min-w-0">
-            <p className="text-xs font-dm font-semibold text-[#4C5C2D] truncate">{studentName}</p>
-            <p className="text-[11px] font-dm text-[#4C5C2D]/65 truncate">Indian Student Profile</p>
-          </div>
-        </Link>
+        <div className="flex items-center justify-between gap-2 px-1 py-1">
+          <Link
+            to="/profile"
+            onClick={() => setMobileOpen(false)}
+            className="flex items-center gap-2.5 min-w-0 flex-1 rounded-lg px-1.5 py-1 hover:bg-[#6A7E3F]/10 transition"
+          >
+            <div className="w-8 h-8 rounded-full bg-[#4C5C2D] text-[#FBF6F6] flex items-center justify-center text-xs font-montserrat font-bold shrink-0">
+              {displayName
+                .split(' ')
+                .map((n) => n[0])
+                .slice(0, 2)
+                .join('')
+                .toUpperCase()}
+            </div>
+            <div className="min-w-0">
+              <p className="text-xs font-dm font-semibold text-[#4C5C2D] truncate">{displayName}</p>
+              <p className="text-[11px] font-dm text-[#4C5C2D]/65 truncate">{displayEmail}</p>
+            </div>
+          </Link>
+
+          <button
+            type="button"
+            onClick={handleLogout}
+            title="Sign out"
+            aria-label="Sign out"
+            className="p-2 rounded-lg text-[#4C5C2D]/70 hover:text-[#4C5C2D] hover:bg-[#6A7E3F]/12 transition cursor-pointer shrink-0"
+          >
+            <LogOut className="w-4 h-4" />
+          </button>
+        </div>
       </div>
     </div>
   );

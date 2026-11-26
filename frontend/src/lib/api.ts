@@ -2,40 +2,145 @@ import type {
   AgentLog,
   AgentTask,
   ApplicationItem,
+  AuthUser,
   AutopilotConfig,
   ChecklistItem,
   DashboardData,
   EligibilityDetailResponse,
   MissingDocumentRef,
+  PublicOverview,
   Scholarship,
   StudentProfile,
   VaultDocument,
 } from '../types';
 
-const API_BASE = '/api';
+const API_ORIGIN = (import.meta.env.VITE_API_BASE_URL as string | undefined)?.replace(/\/+$/, '') || '';
+const API_BASE = `${API_ORIGIN}/api`;
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(`${API_BASE}${path}`, {
-    ...init,
-    headers: {
-      ...(init?.body instanceof FormData ? {} : { 'Content-Type': 'application/json' }),
-      ...(init?.headers || {}),
-    },
-  });
+export class ApiError extends Error {
+  status: number;
+  code?: string;
+  extra?: Record<string, unknown>;
+
+  constructor(message: string, status: number, code?: string, extra?: Record<string, unknown>) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.code = code;
+    this.extra = extra;
+  }
+}
+
+let unauthorizedHandler: (() => void) | null = null;
+
+export function registerUnauthorizedHandler(cb: (() => void) | null) {
+  unauthorizedHandler = cb;
+}
+
+async function request<T>(path: string, init?: RequestInit, skipUnauthorizedHook = false): Promise<T> {
+  let res: Response;
+  try {
+    res = await fetch(`${API_BASE}${path}`, {
+      ...init,
+      credentials: 'include',
+      headers: {
+        ...(init?.body instanceof FormData ? {} : { 'Content-Type': 'application/json' }),
+        ...(init?.headers || {}),
+      },
+    });
+  } catch {
+    throw new ApiError('Network connection error. Confirm the ScholarFind API server is reachable.', 0, 'NETWORK_ERROR');
+  }
+
   if (!res.ok) {
     let message = `Request failed (${res.status})`;
+    let code: string | undefined;
+    let extra: Record<string, unknown> | undefined;
     try {
       const err = await res.json();
       if (err?.error) message = err.error;
+      if (err?.code) code = err.code;
+      extra = err;
     } catch {
       // keep default
     }
-    throw new Error(message);
+    if (res.status === 401 && !skipUnauthorizedHook && unauthorizedHandler) {
+      unauthorizedHandler();
+    }
+    throw new ApiError(message, res.status, code, extra);
   }
   return res.json() as Promise<T>;
 }
 
 export const api = {
+  getPublicOverview: () => request<PublicOverview>('/public/overview', undefined, true),
+
+  auth: {
+    me: () =>
+      request<{ authenticated: boolean; user: AuthUser; onboarding_completed: boolean }>(
+        '/auth/me',
+        undefined,
+        true
+      ),
+    signup: (data: {
+      full_name: string;
+      email: string;
+      password: string;
+      confirm_password: string;
+      accept_terms: boolean;
+    }) =>
+      request<{
+        user: AuthUser;
+        onboarding_completed: boolean;
+        requires_verification: boolean;
+        email_sent: boolean;
+        message: string;
+        dev_verification_link?: string;
+      }>('/auth/signup', { method: 'POST', body: JSON.stringify(data) }, true),
+    login: (data: { email: string; password: string }) =>
+      request<{ user: AuthUser; onboarding_completed: boolean }>(
+        '/auth/login',
+        { method: 'POST', body: JSON.stringify(data) },
+        true
+      ),
+    logout: () => request<{ logged_out: boolean }>('/auth/logout', { method: 'POST' }, true),
+    logoutAll: () => request<{ logged_out_all: boolean }>('/auth/logout-all', { method: 'POST' }),
+    verifyEmail: (token: string) =>
+      request<{
+        verified: boolean;
+        user: AuthUser;
+        onboarding_completed: boolean;
+        message: string;
+      }>('/auth/verify-email', { method: 'POST', body: JSON.stringify({ token }) }, true),
+    resendVerification: (email: string) =>
+      request<{ message: string; email_sent: boolean; dev_verification_link?: string }>(
+        '/auth/resend-verification',
+        { method: 'POST', body: JSON.stringify({ email }) },
+        true
+      ),
+    forgotPassword: (email: string) =>
+      request<{ message: string; email_sent: boolean; dev_reset_link?: string }>(
+        '/auth/forgot-password',
+        { method: 'POST', body: JSON.stringify({ email }) },
+        true
+      ),
+    resetPassword: (data: { token: string; password: string; confirm_password: string }) =>
+      request<{ reset: boolean; message: string }>(
+        '/auth/reset-password',
+        { method: 'POST', body: JSON.stringify(data) },
+        true
+      ),
+    changePassword: (data: {
+      current_password: string;
+      new_password: string;
+      confirm_password: string;
+    }) =>
+      request<{ changed: boolean; message: string }>('/auth/change-password', {
+        method: 'POST',
+        body: JSON.stringify(data),
+      }),
+  },
+
   getDashboard: () => request<DashboardData>('/dashboard'),
   getProfile: () => request<StudentProfile>('/profile'),
   updateProfile: (data: Partial<StudentProfile>) =>
@@ -142,7 +247,8 @@ export const api = {
   },
 };
 
-export function formatCurrency(amount: number): string {
+export function formatCurrency(amount: number | null | undefined): string {
+  if (amount === null || amount === undefined || Number.isNaN(amount)) return '—';
   return new Intl.NumberFormat('en-IN', {
     style: 'currency',
     currency: 'INR',

@@ -27,7 +27,7 @@ def format_inr(amount: int | float) -> str:
     return f"{sign}₹{','.join(groups)},{last3}"
 
 
-def parse_scholarship_row(row: sqlite3.Row) -> dict[str, Any]:
+def parse_scholarship_row(row: sqlite3.Row, saved: bool = False) -> dict[str, Any]:
     return {
         "id": row["id"],
         "name": row["name"],
@@ -49,7 +49,7 @@ def parse_scholarship_row(row: sqlite3.Row) -> dict[str, Any]:
         "description": row["description"],
         "criteria": json.loads(row["criteria_json"]),
         "required_docs": json.loads(row["required_docs"]),
-        "saved": bool(row["saved"]),
+        "saved": saved,
         "featured": bool(row["featured"]),
         "created_at": row["created_at"],
     }
@@ -83,7 +83,7 @@ def evaluate_scholarship(
     profile: dict[str, Any],
     documents: list[dict[str, Any]],
 ) -> dict[str, Any]:
-    """Deterministically evaluate Indian student profile & vault readiness for a scheme."""
+    """Deterministically evaluate an Indian student profile & vault readiness for a scheme."""
     eligible_criteria: list[dict[str, Any]] = []
     failed_criteria: list[dict[str, Any]] = []
     unknown_criteria: list[dict[str, Any]] = []
@@ -93,7 +93,6 @@ def evaluate_scholarship(
     earned_weight = 0
     required_failed = False
 
-    # Deadline calculation
     try:
         dl = datetime.strptime(scholarship["deadline"], "%Y-%m-%d").replace(tzinfo=timezone.utc)
         days_left = (dl - datetime.now(timezone.utc)).days
@@ -109,7 +108,6 @@ def evaluate_scholarship(
         required = bool(rule.get("required", True))
         actual_val = profile.get(field)
 
-        # Never assume eligibility from missing/incomplete data
         is_blank = actual_val is None or (isinstance(actual_val, str) and not actual_val.strip())
         if is_blank:
             unknown_criteria.append(
@@ -119,7 +117,7 @@ def evaluate_scholarship(
                     "field": field,
                     "expected": _format_expected(expected, field),
                     "actual": "Not provided",
-                    "detail": f"Profile field '{field.replace('_', ' ')}' is blank; cannot assume eligibility.",
+                    "detail": f"Profile field '{field.replace('_', ' ')}' is incomplete; cannot assume eligibility.",
                 }
             )
             missing_info.append(
@@ -197,7 +195,6 @@ def evaluate_scholarship(
             if required:
                 required_failed = True
 
-    # Document readiness cross-check against Indian Vault categories
     doc_by_cat: dict[str, list[dict[str, Any]]] = {}
     for doc in documents:
         doc_by_cat.setdefault(doc["category"], []).append(doc)
@@ -243,7 +240,6 @@ def evaluate_scholarship(
     if required_failed:
         raw_score = min(raw_score, 45)
 
-    # Strict 6-state Indian eligibility classification
     if days_left < 0:
         eligibility_status = "Expired"
     elif not scholarship["verified_source"]:
@@ -257,7 +253,6 @@ def evaluate_scholarship(
     else:
         eligibility_status = "Eligible"
 
-    # Honest, transparent explanation
     if eligibility_status == "Expired":
         ai_explanation = (
             f"This scholarship cycle closed on {scholarship['deadline']} ({abs(days_left)} day(s) ago) and is marked Expired. "
@@ -276,17 +271,18 @@ def evaluate_scholarship(
     elif eligibility_status == "More information required":
         missing_labels = ", ".join(c["label"] for c in unknown_criteria)
         ai_explanation = (
-            f"More information required ({raw_score}% verified so far). ScholarFind AI never assumes eligibility for unstated criteria: {missing_labels}."
+            f"More information required ({raw_score}% verified so far). ScholarFind AI never assumes eligibility for incomplete criteria: {missing_labels}."
         )
     elif eligibility_status == "Potentially eligible":
         ai_explanation = (
-            f"Potentially eligible ({raw_score}% criteria verified). All core Indian academic and income rules pass for {profile['full_name']}, "
+            f"Potentially eligible ({raw_score}% criteria verified). Core academic and income rules pass for {profile['full_name']}, "
             f"with {round(doc_ratio * 100)}% of required vault documents verified. Complete pending/missing certificates before manual submission on {scholarship['portal_name']}."
         )
     else:
+        income_txt = format_inr(profile["family_income_inr"]) if profile.get("family_income_inr") is not None else "verified income"
         ai_explanation = (
-            f"Fully eligible ({raw_score}% match). Your {profile['state']} domicile, {profile['course']} ({profile['cgpa']} CGPA / {profile['marks_12th']}% HSC), "
-            f"and {format_inr(profile['family_income_inr'])} annual family income satisfy every official rule with 100% document readiness. "
+            f"Fully eligible ({raw_score}% match). Your {profile.get('state')} domicile, {profile.get('course')} "
+            f"and {income_txt} annual family income satisfy every official rule with 100% document readiness. "
             f"Proceed to manual submission on {scholarship['portal_name']}."
         )
 
@@ -307,6 +303,7 @@ def evaluate_scholarship(
 
 def add_agent_log(
     conn: sqlite3.Connection,
+    user_id: str,
     action_type: str,
     action_title: str,
     detail: str,
@@ -319,14 +316,15 @@ def add_agent_log(
     conn.execute(
         """
         INSERT INTO agent_logs (
-            id, action_type, action_title, scholarship_name,
+            id, user_id, action_type, action_title, scholarship_name,
             scholarship_id, detail, execution_status, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
-        (log_id, action_type, action_title, scholarship_name, scholarship_id, detail, execution_status, now),
+        (log_id, user_id, action_type, action_title, scholarship_name, scholarship_id, detail, execution_status, now),
     )
     return {
         "id": log_id,
+        "user_id": user_id,
         "action_type": action_type,
         "action_title": action_title,
         "scholarship_name": scholarship_name,
@@ -337,28 +335,37 @@ def add_agent_log(
     }
 
 
-def run_autopilot_scan(conn: sqlite3.Connection) -> dict[str, Any]:
-    """Execute a live India-focused Autopilot sweep."""
-    profile_row = conn.execute("SELECT * FROM student_profile WHERE id = 1").fetchone()
+def run_autopilot_scan(conn: sqlite3.Connection, user_id: str) -> dict[str, Any]:
+    """Execute a live India-focused Autopilot sweep strictly scoped to the authenticated user."""
+    profile_row = conn.execute("SELECT * FROM student_profile WHERE user_id = ?", (user_id,)).fetchone()
     profile = dict(profile_row)
-    docs = [dict(r) for r in conn.execute("SELECT * FROM documents").fetchall()]
-    config_row = conn.execute("SELECT * FROM autopilot_config WHERE id = 1").fetchone()
+    docs = [dict(r) for r in conn.execute("SELECT * FROM documents WHERE user_id = ?", (user_id,)).fetchall()]
+    config_row = conn.execute("SELECT * FROM autopilot_config WHERE user_id = ?", (user_id,)).fetchone()
     config = dict(config_row)
     target_degrees = json.loads(config["target_degrees"])
     min_award = int(config["min_award"])
     deadline_alert_days = int(config["deadline_alert_days"])
 
     existing_apps = {
-        r["scholarship_id"] for r in conn.execute("SELECT scholarship_id FROM applications").fetchall()
+        r["scholarship_id"]
+        for r in conn.execute("SELECT scholarship_id FROM applications WHERE user_id = ?", (user_id,)).fetchall()
     }
     existing_pending_tasks = {
         (r["scholarship_id"], r["task_type"])
         for r in conn.execute(
-            "SELECT scholarship_id, task_type FROM agent_tasks WHERE status = 'awaiting_approval'"
+            "SELECT scholarship_id, task_type FROM agent_tasks WHERE user_id = ? AND status = 'awaiting_approval'",
+            (user_id,),
         ).fetchall()
     }
+    saved_ids = {
+        r["scholarship_id"]
+        for r in conn.execute("SELECT scholarship_id FROM user_saved_scholarships WHERE user_id = ?", (user_id,)).fetchall()
+    }
 
-    scholarships = [parse_scholarship_row(r) for r in conn.execute("SELECT * FROM scholarships").fetchall()]
+    scholarships = [
+        parse_scholarship_row(r, saved=(r["id"] in saved_ids))
+        for r in conn.execute("SELECT * FROM scholarships").fetchall()
+    ]
 
     evaluated_count = 0
     eligible_matches: list[tuple[dict[str, Any], dict[str, Any]]] = []
@@ -386,12 +393,13 @@ def run_autopilot_scan(conn: sqlite3.Connection) -> dict[str, Any]:
                 conn.execute(
                     """
                     INSERT INTO agent_tasks (
-                        id, title, description, task_type, scholarship_id,
+                        id, user_id, title, description, task_type, scholarship_id,
                         status, payload_json, created_at, resolved_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         task_id,
+                        user_id,
                         f"Prepare Checklist for {sch['name']}",
                         f"Status: {eval_res['eligibility_status']} ({eval_res['match_percentage']}% fit) with {eval_res['days_until_deadline']} days left before {sch['deadline']}. Approve to prepare manual filing checklist for {sch['portal_name']}.",
                         "application",
@@ -406,6 +414,7 @@ def run_autopilot_scan(conn: sqlite3.Connection) -> dict[str, Any]:
                 logs_created.append(
                     add_agent_log(
                         conn,
+                        user_id,
                         "Deadline Monitored",
                         f"Flagged {eval_res['days_until_deadline']}-day portal deadline",
                         f"Prepared manual submission checklist approval for {sch['portal_name']} ({sch['award_display']}).",
@@ -420,9 +429,14 @@ def run_autopilot_scan(conn: sqlite3.Connection) -> dict[str, Any]:
         logs_created.append(
             add_agent_log(
                 conn,
+                user_id,
                 "Documents Analyzed",
                 f"Audited {len(docs)} Indian vault credentials",
-                f"{len(docs) - len(pending_docs)} verified, {len(pending_docs)} awaiting review.",
+                (
+                    "No documents uploaded yet; add certificates required by your target schemes."
+                    if len(docs) == 0
+                    else f"{len(docs) - len(pending_docs)} verified, {len(pending_docs)} awaiting review."
+                ),
                 "Flagged" if pending_docs else "Completed",
                 "Document Vault",
                 "",
@@ -432,13 +446,14 @@ def run_autopilot_scan(conn: sqlite3.Connection) -> dict[str, Any]:
     now = utc_now_iso()
     next_scan = (datetime.now(timezone.utc) + timedelta(hours=6)).replace(microsecond=0).isoformat()
     conn.execute(
-        "UPDATE autopilot_config SET last_scan_at = ?, next_scan_at = ? WHERE id = 1",
-        (now, next_scan),
+        "UPDATE autopilot_config SET last_scan_at = ?, next_scan_at = ? WHERE user_id = ?",
+        (now, next_scan, user_id),
     )
 
     logs_created.append(
         add_agent_log(
             conn,
+            user_id,
             "Autopilot Scan",
             f"Completed India scheme sweep across {evaluated_count} programs",
             f"Found {len(eligible_matches)} eligible/potentially eligible schemes; queued {tasks_created} approval task(s).",

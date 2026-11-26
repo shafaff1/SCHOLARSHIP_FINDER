@@ -7,25 +7,23 @@ import {
   CheckCircle2,
   Compass,
   FolderLock,
+  LogOut,
   Scale,
   ShieldCheck,
 } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { BrandLogo } from '../components/layout/AppShell';
-import { Badge, Button, Card, ProgressBar, StatusIndicator } from '../components/ui';
-import { api, formatCurrency, formatShortDate } from '../lib/api';
-import type { DashboardData, Scholarship } from '../types';
+import { Badge, Button, Card, StatusIndicator } from '../components/ui';
+import { useAuth } from '../context/AuthContext';
+import { api, formatShortDate } from '../lib/api';
+import type { PublicOverview } from '../types';
 
 export function LandingPage() {
-  const [dashboard, setDashboard] = useState<DashboardData | null>(null);
-  const [featured, setFeatured] = useState<Scholarship[]>([]);
+  const { user, onboardingCompleted, logout } = useAuth();
+  const [overview, setOverview] = useState<PublicOverview | null>(null);
 
   useEffect(() => {
-    api.getDashboard().then(setDashboard).catch(() => {});
-    api
-      .getScholarships({ sort: 'match' })
-      .then((res) => setFeatured(res.items.filter((s) => s.featured).slice(0, 3)))
-      .catch(() => {});
+    api.getPublicOverview().then(setOverview).catch(() => {});
   }, []);
 
   const capabilities = [
@@ -55,6 +53,12 @@ export function LandingPage() {
     },
   ];
 
+  const primaryCtaTarget = user
+    ? onboardingCompleted
+      ? '/dashboard'
+      : '/profile?onboarding=1'
+    : '/signup';
+
   return (
     <div className="min-h-screen bg-[#FBF6F6] text-[#4C5C2D] flex flex-col">
       <header className="sticky top-0 z-30 bg-[#FBF6F6]/95 backdrop-blur-xs border-b border-[#6A7E3F]/18">
@@ -74,18 +78,41 @@ export function LandingPage() {
               Autopilot
             </Link>
           </nav>
+
           <div className="flex items-center gap-2.5">
-            <Link to="/discover" className="hidden sm:inline-flex">
-              <Button variant="ghost" size="sm">
-                Browse Schemes
-              </Button>
-            </Link>
-            <Link to="/dashboard">
-              <Button variant="primary" size="sm">
-                Command Center
-                <ArrowRight className="w-3.5 h-3.5" />
-              </Button>
-            </Link>
+            {user ? (
+              <>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={logout}
+                  className="hidden sm:inline-flex"
+                  icon={<LogOut className="w-3.5 h-3.5" />}
+                >
+                  Sign Out
+                </Button>
+                <Link to={onboardingCompleted ? '/dashboard' : '/profile?onboarding=1'}>
+                  <Button variant="primary" size="sm">
+                    Command Center
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </Button>
+                </Link>
+              </>
+            ) : (
+              <>
+                <Link to="/login">
+                  <Button variant="ghost" size="sm">
+                    Sign In
+                  </Button>
+                </Link>
+                <Link to="/signup">
+                  <Button variant="primary" size="sm">
+                    Create Account
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </Button>
+                </Link>
+              </>
+            )}
           </div>
         </div>
       </header>
@@ -116,15 +143,15 @@ export function LandingPage() {
             </p>
 
             <div className="flex flex-wrap items-center gap-3 pt-1">
-              <Link to="/dashboard">
+              <Link to={primaryCtaTarget}>
                 <Button variant="primary" size="lg">
-                  Launch Command Center
+                  {user ? 'Open Command Center' : 'Get Started Free'}
                   <ArrowRight className="w-4 h-4" />
                 </Button>
               </Link>
-              <Link to="/discover">
+              <Link to={user ? '/discover' : '/login'}>
                 <Button variant="secondary" size="lg">
-                  Explore Indian Schemes
+                  {user ? 'Explore Indian Schemes' : 'Sign In to Workspace'}
                 </Button>
               </Link>
             </div>
@@ -145,7 +172,7 @@ export function LandingPage() {
             </div>
           </motion.div>
 
-          {/* Live Telemetry Card */}
+          {/* Public Catalog Overview Card */}
           <motion.div
             initial={{ opacity: 0, y: 14 }}
             animate={{ opacity: 1, y: 0 }}
@@ -156,60 +183,49 @@ export function LandingPage() {
               <div className="flex items-center justify-between border-b border-[#6A7E3F]/16 pb-4">
                 <div>
                   <span className="text-[11px] font-dm font-semibold uppercase tracking-wider text-[#6A7E3F]">
-                    Live India Student Telemetry
+                    Verified India Scheme Registry
                   </span>
                   <h2 className="font-playfair font-bold text-xl text-[#4C5C2D] mt-0.5">
-                    {dashboard?.profile.full_name || 'Kavya Natarajan'} ·{' '}
-                    {dashboard?.profile.course || 'B.E.'} ({dashboard?.profile.state || 'Tamil Nadu'})
+                    {user ? `Signed in as ${user.full_name}` : 'Central, State & CSR Index'}
                   </h2>
                 </div>
-                <StatusIndicator
-                  active={dashboard?.autopilot.active ?? true}
-                  pulse={dashboard?.autopilot.active ?? true}
-                  label={dashboard?.autopilot.active === false ? 'Paused' : 'Live'}
-                />
+                <StatusIndicator active pulse label="Registry Active" />
               </div>
 
               <div className="grid grid-cols-2 gap-3">
                 <div className="rounded-lg bg-[#6A7E3F]/[0.06] border border-[#6A7E3F]/18 p-3.5">
-                  <span className="text-[11px] font-dm text-[#4C5C2D]/68">Eligible & Potential</span>
+                  <span className="text-[11px] font-dm text-[#4C5C2D]/68">Indexed Indian Schemes</span>
                   <p className="font-dm font-bold text-2xl text-[#4C5C2D] tabular-nums mt-0.5">
-                    {(dashboard?.stats.eligible ?? 2) + (dashboard?.stats.potentially_eligible ?? 4)}
+                    {overview?.total_schemes ?? 13}
                   </p>
                 </div>
                 <div className="rounded-lg bg-[#6A7E3F]/[0.06] border border-[#6A7E3F]/18 p-3.5">
-                  <span className="text-[11px] font-dm text-[#4C5C2D]/68">Potential Support</span>
+                  <span className="text-[11px] font-dm text-[#4C5C2D]/68">Verified Official Portals</span>
                   <p className="font-dm font-bold text-2xl text-[#4C5C2D] tabular-nums mt-0.5">
-                    {formatCurrency(dashboard?.stats.total_potential_funding ?? 238000)}
+                    {overview?.verified_schemes ?? 12}
                   </p>
                 </div>
               </div>
 
-              <div className="space-y-3">
-                <ProgressBar
-                  value={dashboard?.document_readiness.readiness_percentage ?? 86}
-                  label="Certificate Vault Readiness"
-                />
-                <div className="rounded-lg border border-[#6A7E3F]/20 bg-[#FBF6F6] p-3.5 space-y-2">
-                  <div className="flex items-center justify-between text-xs font-dm">
-                    <span className="font-semibold text-[#4C5C2D]">Top Official Match</span>
-                    <span className="font-semibold text-[#6A7E3F] tabular-nums">
-                      {dashboard?.recommended[0]?.match_percentage ?? 100}% Match
-                    </span>
+              <div className="space-y-2.5">
+                {(overview?.featured ?? []).slice(0, 2).map((item) => (
+                  <div
+                    key={item.id}
+                    className="rounded-lg border border-[#6A7E3F]/20 bg-[#FBF6F6] p-3.5 space-y-1"
+                  >
+                    <div className="flex items-center justify-between text-xs font-dm">
+                      <span className="font-semibold text-[#6A7E3F]">{item.scheme_category}</span>
+                      <span className="font-semibold text-[#4C5C2D] tabular-nums">{item.award_display}</span>
+                    </div>
+                    <p className="text-sm font-dm font-medium text-[#4C5C2D]">{item.name}</p>
+                    <p className="text-xs font-dm text-[#4C5C2D]/70">{item.portal_name}</p>
                   </div>
-                  <p className="text-sm font-dm font-medium text-[#4C5C2D]">
-                    {dashboard?.recommended[0]?.name || 'AICTE Pragati Scholarship Scheme for Girl Students'}
-                  </p>
-                  <p className="text-xs font-dm text-[#4C5C2D]/70">
-                    {dashboard?.recommended[0]?.award_display || '₹50,000 / year'} ·{' '}
-                    {dashboard?.recommended[0]?.portal_name || 'National Scholarship Portal (NSP)'}
-                  </p>
-                </div>
+                ))}
               </div>
 
-              <Link to="/dashboard" className="block">
+              <Link to={primaryCtaTarget} className="block">
                 <Button variant="deep" className="w-full">
-                  Open Command Center
+                  {user ? 'Open Personal Command Center' : 'Create Free Student Account'}
                   <ArrowUpRight className="w-4 h-4" />
                 </Button>
               </Link>
@@ -229,8 +245,8 @@ export function LandingPage() {
           </blockquote>
           <p className="font-dm text-sm text-[#4C5C2D]/72 max-w-2xl mx-auto">
             ScholarFind AI strictly distinguishes verified official government and foundation portals
-            from unverified notices, never guesses eligibility on missing data, and prepares manual
-            portal filings cleanly.
+            from unverified notices, never guesses eligibility on missing data, and isolates every
+            student's records behind authenticated sessions.
           </p>
         </div>
       </section>
@@ -246,9 +262,9 @@ export function LandingPage() {
               Built for Indian portals, certificates, and degree tracks.
             </h2>
           </div>
-          <Link to="/dashboard">
+          <Link to={primaryCtaTarget}>
             <Button variant="secondary" size="sm">
-              Open Suite
+              {user ? 'Open Suite' : 'Sign Up'}
             </Button>
           </Link>
         </div>
@@ -284,7 +300,7 @@ export function LandingPage() {
               Verified Indian Schemes
             </p>
             <h2 className="font-playfair font-bold text-2xl sm:text-3xl text-[#4C5C2D] mt-1">
-              Central, State, and CSR awards matched to your profile.
+              Central, State, and CSR awards open across India.
             </h2>
           </div>
           <Link to="/discover">
@@ -296,11 +312,11 @@ export function LandingPage() {
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
-          {featured.map((sch) => (
+          {(overview?.featured ?? []).map((sch) => (
             <Card key={sch.id} interactive padding="md" className="flex flex-col justify-between gap-4">
               <div className="space-y-3">
                 <div className="flex items-center justify-between gap-2">
-                  <Badge tone="primary">{sch.eligibility_status}</Badge>
+                  <Badge tone="primary">{sch.scheme_category}</Badge>
                   <span className="text-xs font-dm text-[#4C5C2D]/70 tabular-nums">
                     Due {formatShortDate(sch.deadline)}
                   </span>
@@ -318,7 +334,7 @@ export function LandingPage() {
               </div>
               <Link to={`/eligibility/${sch.id}`}>
                 <Button variant="secondary" size="sm" className="w-full">
-                  Inspect Eligibility Breakdown
+                  Check Your Eligibility
                   <ArrowUpRight className="w-3.5 h-3.5" />
                 </Button>
               </Link>
@@ -327,7 +343,6 @@ export function LandingPage() {
         </div>
       </section>
 
-      {/* Deep Olive Footer */}
       <footer className="mt-auto bg-[#4C5C2D] text-[#FBF6F6]">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-12 grid grid-cols-1 md:grid-cols-12 gap-8">
           <div className="md:col-span-5 space-y-3">
@@ -341,6 +356,14 @@ export function LandingPage() {
           </div>
           <div className="md:col-span-7 grid grid-cols-2 sm:grid-cols-3 gap-6 text-sm font-dm">
             <div className="space-y-2">
+              <p className="font-semibold text-[#FBF6F6]">Account</p>
+              <ul className="space-y-1.5 text-[#FBF6F6]/75">
+                <li><Link to="/login" className="hover:text-[#FBF6F6]">Sign In</Link></li>
+                <li><Link to="/signup" className="hover:text-[#FBF6F6]">Create Account</Link></li>
+                <li><Link to="/forgot-password" className="hover:text-[#FBF6F6]">Reset Password</Link></li>
+              </ul>
+            </div>
+            <div className="space-y-2">
               <p className="font-semibold text-[#FBF6F6]">Workspace</p>
               <ul className="space-y-1.5 text-[#FBF6F6]/75">
                 <li><Link to="/dashboard" className="hover:text-[#FBF6F6]">Command Center</Link></li>
@@ -353,14 +376,7 @@ export function LandingPage() {
               <ul className="space-y-1.5 text-[#FBF6F6]/75">
                 <li><Link to="/vault" className="hover:text-[#FBF6F6]">Certificate Vault</Link></li>
                 <li><Link to="/applications" className="hover:text-[#FBF6F6]">Portal Checklists</Link></li>
-                <li><Link to="/profile" className="hover:text-[#FBF6F6]">Student Profile</Link></li>
-              </ul>
-            </div>
-            <div className="space-y-2">
-              <p className="font-semibold text-[#FBF6F6]">Autopilot</p>
-              <ul className="space-y-1.5 text-[#FBF6F6]/75">
-                <li><Link to="/autopilot" className="hover:text-[#FBF6F6]">Agent Control</Link></li>
-                <li><Link to="/activity" className="hover:text-[#FBF6F6]">Activity Log</Link></li>
+                <li><Link to="/profile" className="hover:text-[#FBF6F6]">Profile & Security</Link></li>
               </ul>
             </div>
           </div>
@@ -368,7 +384,7 @@ export function LandingPage() {
         <div className="border-t border-[#FBF6F6]/15">
           <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-4 flex flex-wrap items-center justify-between gap-2 text-xs font-dm text-[#FBF6F6]/68">
             <span>ScholarFind AI · India-Only Scholarship Intelligence</span>
-            <span>All figures in INR (₹) · Official portal submission transparency</span>
+            <span>All figures in INR (₹) · Isolated per-user workspaces</span>
           </div>
         </div>
       </footer>

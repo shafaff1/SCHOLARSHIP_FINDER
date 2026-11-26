@@ -24,7 +24,7 @@ export function Input({ label, hint, icon, className = '', id, ...props }: Input
         )}
         <input
           id={inputId}
-          className={`w-full rounded-lg bg-[#FBF6F6] border border-[#6A7E3F]/28 px-3.5 py-2 text-sm font-dm text-[#4C5C2D] placeholder:text-[#4C5C2D]/45 focus:outline-none focus:border-[#6A7E3F] focus:ring-2 focus:ring-[#6A7E3F]/20 transition ${
+          className={`w-full rounded-lg bg-[#FBF6F6] border border-[#6A7E3F]/28 px-3.5 py-2 text-sm font-dm text-[#4C5C2D] placeholder:text-[#4C5C2D]/45 focus:outline-none focus:border-[#6A7E3F] focus:ring-2 focus:ring-[#6A7E3F]/20 transition disabled:bg-[#6A7E3F]/[0.05] disabled:text-[#4C5C2D]/70 disabled:cursor-not-allowed ${
             icon ? 'pl-9' : ''
           } ${className}`}
           {...props}
