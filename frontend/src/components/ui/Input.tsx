@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useId } from 'react';
 import { ChevronDown, Search, X } from 'lucide-react';
 
 export interface InputProps extends React.InputHTMLAttributes<HTMLInputElement> {
@@ -8,7 +8,8 @@ export interface InputProps extends React.InputHTMLAttributes<HTMLInputElement> 
 }
 
 export function Input({ label, hint, icon, className = '', id, ...props }: InputProps) {
-  const inputId = id || (label ? label.toLowerCase().replace(/\s+/g, '-') : undefined);
+  const autoId = useId();
+  const inputId = id || (label ? `${label.toLowerCase().replace(/\s+/g, '-')}-${autoId}` : autoId);
   return (
     <div className="space-y-1.5">
       {label && (
@@ -41,7 +42,8 @@ export interface SelectProps extends React.SelectHTMLAttributes<HTMLSelectElemen
 }
 
 export function Select({ label, options, className = '', id, ...props }: SelectProps) {
-  const selectId = id || (label ? label.toLowerCase().replace(/\s+/g, '-') : undefined);
+  const autoId = useId();
+  const selectId = id || (label ? `${label.toLowerCase().replace(/\s+/g, '-')}-${autoId}` : autoId);
   return (
     <div className="space-y-1.5">
       {label && (

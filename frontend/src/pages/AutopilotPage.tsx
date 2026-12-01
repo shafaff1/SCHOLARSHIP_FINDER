@@ -21,6 +21,7 @@ import {
   Button,
   Card,
   EmptyState,
+  ErrorState,
   Input,
   LoadingDashboard,
   Select,
@@ -35,19 +36,23 @@ export function AutopilotPage() {
   const [tasks, setTasks] = useState<AgentTask[]>([]);
   const [logs, setLogs] = useState<AgentLog[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
   const [scanning, setScanning] = useState(false);
   const [saving, setSaving] = useState(false);
   const [taskTab, setTaskTab] = useState<'awaiting_approval' | 'completed'>('awaiting_approval');
   const { notify } = useToast();
 
   const load = useCallback(async () => {
+    setLoadError('');
     try {
       const res = await api.getAutopilot();
       setConfig(res.config);
       setTasks(res.tasks);
       setLogs(res.logs);
     } catch (e) {
-      notify(e instanceof Error ? e.message : 'Failed to load Autopilot state', 'info');
+      const msg = e instanceof Error ? e.message : 'Failed to load Autopilot state';
+      setLoadError(msg);
+      notify(msg, 'info');
     } finally {
       setLoading(false);
     }
@@ -195,8 +200,14 @@ export function AutopilotPage() {
         )
       }
     >
-      {loading || !config ? (
+      {loading ? (
         <LoadingDashboard />
+      ) : loadError || !config ? (
+        <ErrorState
+          title="Unable to load Autopilot Control Center"
+          message={loadError || 'Autopilot configuration could not be loaded.'}
+          onRetry={load}
+        />
       ) : (
         <div className="space-y-6">
           <Card tone="tinted" padding="lg" className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-center">

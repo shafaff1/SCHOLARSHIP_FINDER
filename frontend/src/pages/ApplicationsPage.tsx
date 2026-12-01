@@ -18,6 +18,7 @@ import {
   Button,
   Card,
   EmptyState,
+  ErrorState,
   Input,
   LoadingCards,
   Modal,
@@ -40,6 +41,7 @@ export function ApplicationsPage() {
   const [applications, setApplications] = useState<ApplicationItem[]>([]);
   const [selectedId, setSelectedId] = useState<string>('');
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
   const [addModalOpen, setAddModalOpen] = useState(false);
   const [availableScholarships, setAvailableScholarships] = useState<Scholarship[]>([]);
   const [newSchId, setNewSchId] = useState('');
@@ -51,22 +53,28 @@ export function ApplicationsPage() {
 
   const { notify } = useToast();
 
-  const loadApps = useCallback(async () => {
-    setLoading(true);
-    try {
-      const res = await api.getApplications();
-      setApplications(res.applications);
-      setSelectedId((prev) =>
-        res.applications.some((a) => a.id === prev)
-          ? prev
-          : res.applications[0]?.id || ''
-      );
-    } catch (e) {
-      notify(e instanceof Error ? e.message : 'Failed to load applications', 'info');
-    } finally {
-      setLoading(false);
-    }
-  }, [notify]);
+  const loadApps = useCallback(
+    async (silent = false) => {
+      if (!silent) setLoading(true);
+      setLoadError('');
+      try {
+        const res = await api.getApplications();
+        setApplications(res.applications);
+        setSelectedId((prev) =>
+          res.applications.some((a) => a.id === prev)
+            ? prev
+            : res.applications[0]?.id || ''
+        );
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : 'Failed to load applications';
+        if (!silent) setLoadError(msg);
+        notify(msg, 'info');
+      } finally {
+        if (!silent) setLoading(false);
+      }
+    },
+    [notify]
+  );
 
   useEffect(() => {
     loadApps();
@@ -105,7 +113,7 @@ export function ApplicationsPage() {
     );
     try {
       await api.updateApplication(app.id, { checklist: nextChecklist });
-      await loadApps();
+      await loadApps(true);
     } catch (e) {
       notify(e instanceof Error ? e.message : 'Unable to update checklist', 'info');
     }
@@ -115,7 +123,7 @@ export function ApplicationsPage() {
     try {
       await api.updateApplication(app.id, { status });
       notify(`Updated ${app.scholarship_name} to ${status}.`);
-      await loadApps();
+      await loadApps(true);
     } catch (e) {
       notify(e instanceof Error ? e.message : 'Unable to update status', 'info');
     }
@@ -133,7 +141,7 @@ export function ApplicationsPage() {
       setSubmitModalOpen(false);
       setPortalRefInput('');
       setManualChecked(false);
-      await loadApps();
+      await loadApps(true);
     } catch (e) {
       notify(e instanceof Error ? e.message : 'Unable to confirm submission', 'info');
     }
@@ -143,7 +151,7 @@ export function ApplicationsPage() {
     try {
       await api.deleteApplication(app.id);
       notify(`Removed ${app.scholarship_name} from tracker.`);
-      await loadApps();
+      await loadApps(true);
     } catch (e) {
       notify(e instanceof Error ? e.message : 'Failed to remove application', 'info');
     }
@@ -175,6 +183,12 @@ export function ApplicationsPage() {
     >
       {loading ? (
         <LoadingCards count={4} />
+      ) : loadError ? (
+        <ErrorState
+          title="Unable to load applications"
+          message={loadError}
+          onRetry={() => loadApps()}
+        />
       ) : applications.length === 0 ? (
         <EmptyState
           icon={<FileCheck2 className="w-5 h-5" />}
@@ -259,9 +273,9 @@ export function ApplicationsPage() {
                   </p>
                 </div>
 
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-2 w-full sm:w-auto">
                   {selected.status !== 'Submitted (Verified Manually)' && (
-                    <div className="w-56">
+                    <div className="flex-1 sm:flex-none sm:w-56">
                       <Select
                         aria-label="Preparation stage"
                         value={selected.status}
@@ -387,7 +401,9 @@ export function ApplicationsPage() {
                           {item.label}
                         </span>
                       </div>
-                      <Badge tone="subtle">{item.category}</Badge>
+                      <Badge tone="subtle" className="shrink-0">
+                        {item.category}
+                      </Badge>
                     </button>
                   ))}
                 </div>

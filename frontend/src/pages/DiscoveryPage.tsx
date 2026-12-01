@@ -17,6 +17,7 @@ import {
   Button,
   Card,
   EmptyState,
+  ErrorState,
   LoadingCards,
   Modal,
   ScholarshipCard,
@@ -32,7 +33,9 @@ export function DiscoveryPage() {
   const initialSort = searchParams.get('sort') || 'match';
 
   const [scholarships, setScholarships] = useState<Scholarship[]>([]);
+  const [knownById, setKnownById] = useState<Record<string, Scholarship>>({});
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
   const [search, setSearch] = useState('');
   const [degree, setDegree] = useState('All');
   const [eligibility, setEligibility] = useState('All');
@@ -47,6 +50,7 @@ export function DiscoveryPage() {
 
   const fetchList = useCallback(async () => {
     setLoading(true);
+    setLoadError('');
     try {
       const res = await api.getScholarships({
         q: search,
@@ -59,8 +63,15 @@ export function DiscoveryPage() {
         saved: savedOnly,
       });
       setScholarships(res.items);
+      setKnownById((prev) => {
+        const next = { ...prev };
+        for (const item of res.items) next[item.id] = item;
+        return next;
+      });
     } catch (e) {
-      notify(e instanceof Error ? e.message : 'Failed to load scholarships', 'info');
+      const msg = e instanceof Error ? e.message : 'Failed to load scholarships';
+      setLoadError(msg);
+      notify(msg, 'info');
     } finally {
       setLoading(false);
     }
@@ -107,8 +118,8 @@ export function DiscoveryPage() {
   };
 
   const comparedItems = useMemo(
-    () => scholarships.filter((s) => compareIds.includes(s.id)),
-    [scholarships, compareIds]
+    () => compareIds.map((id) => knownById[id]).filter((s): s is Scholarship => Boolean(s)),
+    [compareIds, knownById]
   );
 
   const resetFilters = () => {
@@ -268,6 +279,12 @@ export function DiscoveryPage() {
 
         {loading ? (
           <LoadingCards count={6} />
+        ) : loadError ? (
+          <ErrorState
+            title="Unable to load Indian scholarships"
+            message={loadError}
+            onRetry={fetchList}
+          />
         ) : scholarships.length === 0 ? (
           <EmptyState
             icon={<Filter className="w-5 h-5" />}

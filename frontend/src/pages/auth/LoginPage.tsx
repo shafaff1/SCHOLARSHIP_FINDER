@@ -5,17 +5,27 @@ import { AuthLayout } from '../../components/auth/AuthLayout';
 import { PasswordField } from '../../components/auth/PasswordField';
 import { Button, Input, useToast } from '../../components/ui';
 import { useAuth } from '../../context/AuthContext';
-import { api, ApiError } from '../../lib/api';
+import { ensureUserProfile } from '../../lib/api';
+import {
+  formatSupabaseAuthError,
+  getSupabaseClient,
+  getSupabaseOnboardingStatus,
+  mapSupabaseUserToAuthUser,
+} from '../../lib/supabase';
 
 export function LoginPage() {
-  const { user, onboardingCompleted, setAuthenticatedState, sessionExpiredNotice, clearSessionNotice } = useAuth();
+  const { user, onboardingCompleted, setAuthenticatedState, sessionExpiredNotice, clearSessionNotice } =
+    useAuth();
   const navigate = useNavigate();
   const location = useLocation();
   const { notify } = useToast();
 
-  const fromLocation = (location.state as { from?: { pathname?: string; search?: string } } | null)?.from;
+  const fromLocation = (location.state as { from?: { pathname?: string; search?: string } } | null)
+    ?.from;
   const targetPath =
-    fromLocation?.pathname && fromLocation.pathname !== '/login'
+    fromLocation?.pathname &&
+    fromLocation.pathname !== '/login' &&
+    fromLocation.pathname !== '/signup'
       ? `${fromLocation.pathname}${fromLocation.search || ''}`
       : '/dashboard';
 
@@ -26,7 +36,6 @@ export function LoginPage() {
   const [unverifiedEmail, setUnverifiedEmail] = useState('');
   const [resending, setResending] = useState(false);
   const [resendMessage, setResendMessage] = useState('');
-  const [devVerifyLink, setDevVerifyLink] = useState('');
 
   useEffect(() => {
     if (user) {
@@ -41,38 +50,76 @@ export function LoginPage() {
     setResendMessage('');
     clearSessionNotice();
 
-    if (!email.trim() || !password) {
+    const trimmedEmail = email.trim();
+    if (!trimmedEmail || !password) {
       setError('Enter both your email address and password.');
       return;
     }
 
     setSubmitting(true);
     try {
-      const res = await api.auth.login({ email: email.trim(), password });
-      setAuthenticatedState(res.user, res.onboarding_completed);
-      notify(`Welcome back, ${res.user.full_name.split(' ')[0]}.`);
-      navigate(res.onboarding_completed ? targetPath : '/profile?onboarding=1', { replace: true });
-    } catch (err) {
-      if (err instanceof ApiError && err.code === 'EMAIL_NOT_VERIFIED') {
-        setUnverifiedEmail(email.trim());
-        setError(err.message);
-      } else {
-        setError(err instanceof Error ? err.message : 'Unable to sign in.');
+      const supabase = getSupabaseClient();
+      const { data, error: signInError } = await supabase.auth.signInWithPassword({
+        email: trimmedEmail,
+        password,
+      });
+
+      if (signInError) {
+        const code = (signInError as { code?: string }).code?.toLowerCase();
+        if (code === 'email_not_confirmed' || /email not confirmed/i.test(signInError.message)) {
+          setUnverifiedEmail(trimmedEmail);
+        }
+        setError(formatSupabaseAuthError(signInError, 'Unable to sign in.'));
+        return;
       }
+
+      if (!data.user || !data.session) {
+        setError('Sign-in could not establish an authenticated session. Please try again.');
+        return;
+      }
+
+      const mappedUser = mapSupabaseUserToAuthUser(data.user);
+      let isCompleted = getSupabaseOnboardingStatus(data.user);
+      try {
+        const profile = await ensureUserProfile(data.user);
+        mappedUser.full_name = profile.full_name || mappedUser.full_name;
+        isCompleted = profile.onboarding_completed;
+      } catch {
+        // Proceed cleanly to onboarding/workspace where DB error banner guides SQL setup if needed
+      }
+
+      setAuthenticatedState(mappedUser, isCompleted);
+      notify(`Welcome back, ${mappedUser.full_name.split(' ')[0]}.`);
+      navigate(isCompleted ? targetPath : '/profile?onboarding=1', { replace: true });
+    } catch (err) {
+      setError(formatSupabaseAuthError(err, 'Unable to sign in.'));
     } finally {
       setSubmitting(false);
     }
   };
 
   const handleResend = async () => {
-    if (!unverifiedEmail) return;
+    if (!unverifiedEmail || resending) return;
     setResending(true);
+    setResendMessage('');
     try {
-      const res = await api.auth.resendVerification(unverifiedEmail);
-      setResendMessage(res.message);
-      if (res.dev_verification_link) setDevVerifyLink(res.dev_verification_link);
+      const supabase = getSupabaseClient();
+      const { error: resendError } = await supabase.auth.resend({
+        type: 'signup',
+        email: unverifiedEmail,
+        options: {
+          emailRedirectTo: `${window.location.origin}/verify-email`,
+        },
+      });
+      if (resendError) {
+        setError(formatSupabaseAuthError(resendError, 'Could not resend verification email.'));
+        return;
+      }
+      setResendMessage(
+        'If an unverified account matches this email, a fresh verification link has been sent.'
+      );
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not resend verification email.');
+      setError(formatSupabaseAuthError(err, 'Could not resend verification email.'));
     } finally {
       setResending(false);
     }
@@ -128,11 +175,6 @@ export function LoginPage() {
               <CheckCircle2 className="w-4 h-4 text-[#6A7E3F] shrink-0 mt-0.5" />
               <span>{resendMessage}</span>
             </div>
-            {devVerifyLink && (
-              <Link to={devVerifyLink} className="block pl-6 font-semibold underline text-[#6A7E3F]">
-                Verify email now (local dev link)
-              </Link>
-            )}
           </div>
         )}
 

@@ -54,7 +54,7 @@ if (!isSupabaseConfigured) {
   console.error(
     `[ScholarFind AI] Supabase client could not initialize. Missing or invalid environment variable(s): ${missingSupabaseEnvVars.join(
       ', '
-    )}. Check frontend/.env.local (local) or Vercel Environment Variables (production).`
+    )}. Check frontend/.env.local (local) or Netlify Site settings -> Environment variables (production).`
   );
 }
 
@@ -118,6 +118,18 @@ export function mapSupabaseUserToAuthUser(supabaseUser: User): AuthUser {
   };
 }
 
+export function validateStrongPassword(password: string): string | null {
+  if (
+    password.length < 8 ||
+    !/[A-Z]/.test(password) ||
+    !/[a-z]/.test(password) ||
+    !/\d/.test(password)
+  ) {
+    return 'Password must be at least 8 characters and include uppercase, lowercase, and a number.';
+  }
+  return null;
+}
+
 export function formatSupabaseAuthError(
   error: unknown,
   fallback = 'Unable to complete the authentication request.'
@@ -137,6 +149,15 @@ export function formatSupabaseAuthError(
       ? error.trim()
       : '';
 
+  if (code === 'invalid_credentials' || /invalid login credentials/i.test(message)) {
+    return 'Incorrect email address or password. Please check your credentials and try again.';
+  }
+  if (code === 'email_not_confirmed' || /email not confirmed/i.test(message)) {
+    return 'Please verify your email address before signing in. You can resend the confirmation link below.';
+  }
+  if (code === 'same_password') {
+    return 'New password must be different from your current password.';
+  }
   if (
     code === 'email_exists' ||
     code === 'user_already_exists' ||
@@ -167,8 +188,8 @@ export function formatSupabaseAuthError(
   if (code === 'signup_disabled' || code === 'email_provider_disabled') {
     return 'Email registration is currently disabled in Supabase Authentication settings.';
   }
-  if (code === 'otp_expired') {
-    return 'This verification link has expired. Request a new verification email below.';
+  if (code === 'otp_expired' || /expired/i.test(message)) {
+    return 'This verification or reset link has expired. Please request a fresh email link.';
   }
   if (/failed to fetch|networkerror|load failed/i.test(message)) {
     return 'Unable to connect to Supabase Authentication. Check your internet connection and Supabase configuration.';

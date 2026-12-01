@@ -12,7 +12,7 @@ import {
 } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { AppShell } from '../components/layout/AppShell';
-import { Badge, Card, EmptyState, LoadingCards, Select, useToast } from '../components/ui';
+import { Badge, Card, EmptyState, ErrorState, LoadingCards, Select, useToast } from '../components/ui';
 import { api, formatTimestamp } from '../lib/api';
 import type { AgentLog } from '../types';
 
@@ -49,17 +49,21 @@ function actionIcon(type: string) {
 export function ActivityPage() {
   const [logs, setLogs] = useState<AgentLog[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
   const [actionType, setActionType] = useState('All');
   const [status, setStatus] = useState('All');
   const { notify } = useToast();
 
   const load = useCallback(async () => {
     setLoading(true);
+    setLoadError('');
     try {
       const res = await api.getActivity({ action_type: actionType, status });
       setLogs(res.logs);
     } catch (e) {
-      notify(e instanceof Error ? e.message : 'Unable to load activity log', 'info');
+      const msg = e instanceof Error ? e.message : 'Unable to load activity log';
+      setLoadError(msg);
+      notify(msg, 'info');
     } finally {
       setLoading(false);
     }
@@ -102,6 +106,12 @@ export function ActivityPage() {
 
         {loading ? (
           <LoadingCards count={4} />
+        ) : loadError ? (
+          <ErrorState
+            title="Unable to load Agent Activity Log"
+            message={loadError}
+            onRetry={load}
+          />
         ) : logs.length === 0 ? (
           <EmptyState
             icon={<Activity className="w-5 h-5" />}

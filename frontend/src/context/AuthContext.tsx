@@ -1,5 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
-import { api, registerUnauthorizedHandler } from '../lib/api';
+import type { User as SupabaseUser } from '@supabase/supabase-js';
+import { ensureUserProfile, registerUnauthorizedHandler } from '../lib/api';
 import {
   getSupabaseOnboardingStatus,
   isSupabaseConfigured,
@@ -34,6 +35,22 @@ const AuthContext = createContext<AuthContextValue>({
   logoutAll: async () => {},
 });
 
+async function resolveAuthAndProfile(supabaseUser: SupabaseUser): Promise<{
+  user: AuthUser;
+  onboardingCompleted: boolean;
+}> {
+  const mapped = mapSupabaseUserToAuthUser(supabaseUser);
+  let onboardingCompleted = getSupabaseOnboardingStatus(supabaseUser);
+  try {
+    const profile = await ensureUserProfile(supabaseUser);
+    mapped.full_name = profile.full_name || mapped.full_name;
+    onboardingCompleted = profile.onboarding_completed;
+  } catch {
+    // Keep authenticated user if profiles table isn't ready; UI surfaces clear DB setup guidance.
+  }
+  return { user: mapped, onboardingCompleted };
+}
+
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<AuthUser | null>(null);
   const [onboardingCompleted, setOnboardingCompleted] = useState(false);
@@ -42,19 +59,22 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const refreshAuth = useCallback(async () => {
     try {
-      if (isSupabaseConfigured && supabase) {
-        const { data, error } = await supabase.auth.getSession();
-        if (!error && data.session?.user) {
-          setUser(mapSupabaseUserToAuthUser(data.session.user));
-          setOnboardingCompleted(getSupabaseOnboardingStatus(data.session.user));
-          setSessionExpiredNotice(false);
-          return;
-        }
+      if (!isSupabaseConfigured || !supabase) {
+        setUser(null);
+        setOnboardingCompleted(false);
+        return;
       }
 
-      const res = await api.auth.me();
-      setUser(res.user);
-      setOnboardingCompleted(res.onboarding_completed);
+      const { data, error } = await supabase.auth.getSession();
+      if (error || !data.session?.user) {
+        setUser(null);
+        setOnboardingCompleted(false);
+        return;
+      }
+
+      const resolved = await resolveAuthAndProfile(data.session.user);
+      setUser(resolved.user);
+      setOnboardingCompleted(resolved.onboardingCompleted);
       setSessionExpiredNotice(false);
     } catch {
       setUser(null);
@@ -70,21 +90,33 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     if (!isSupabaseConfigured || !supabase) return;
+    let active = true;
+
     const {
       data: { subscription },
     } = supabase.auth.onAuthStateChange((event, session) => {
+      if (!active) return;
+
       if (session?.user) {
-        setUser(mapSupabaseUserToAuthUser(session.user));
-        setOnboardingCompleted(getSupabaseOnboardingStatus(session.user));
-        setSessionExpiredNotice(false);
-        setLoading(false);
+        if (event === 'INITIAL_SESSION') return;
+        resolveAuthAndProfile(session.user).then((resolved) => {
+          if (!active) return;
+          setUser(resolved.user);
+          setOnboardingCompleted(resolved.onboardingCompleted);
+          setSessionExpiredNotice(false);
+          setLoading(false);
+        });
       } else if (event === 'SIGNED_OUT') {
         setUser(null);
         setOnboardingCompleted(false);
         setLoading(false);
       }
     });
-    return () => subscription.unsubscribe();
+
+    return () => {
+      active = false;
+      subscription.unsubscribe();
+    };
   }, []);
 
   useEffect(() => {
@@ -105,20 +137,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const clearClientSession = useCallback(async (scope: 'local' | 'global') => {
-    let hadSupabaseSession = false;
     try {
       if (isSupabaseConfigured && supabase) {
-        const { data } = await supabase.auth.getSession();
-        hadSupabaseSession = Boolean(data.session);
-        if (hadSupabaseSession) {
-          await supabase.auth.signOut({ scope });
-        }
-      }
-      if (!hadSupabaseSession) {
-        await (scope === 'global' ? api.auth.logoutAll() : api.auth.logout());
+        await supabase.auth.signOut({ scope });
       }
     } catch {
-      // Clear local auth state even if sign-out endpoint is unreachable
+      // Clear local auth state even if network sign-out fails
     } finally {
       setUser(null);
       setOnboardingCompleted(false);

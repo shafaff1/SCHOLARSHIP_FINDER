@@ -21,9 +21,21 @@ import type { PublicOverview } from '../types';
 export function LandingPage() {
   const { user, onboardingCompleted, logout } = useAuth();
   const [overview, setOverview] = useState<PublicOverview | null>(null);
+  const [overviewLoading, setOverviewLoading] = useState(true);
+  const [overviewError, setOverviewError] = useState('');
 
   useEffect(() => {
-    api.getPublicOverview().then(setOverview).catch(() => {});
+    setOverviewLoading(true);
+    setOverviewError('');
+    api
+      .getPublicOverview()
+      .then(setOverview)
+      .catch((err) => {
+        setOverviewError(
+          err instanceof Error ? err.message : 'Unable to fetch scholarship registry.'
+        );
+      })
+      .finally(() => setOverviewLoading(false));
   }, []);
 
   const capabilities = [
@@ -79,7 +91,7 @@ export function LandingPage() {
             </Link>
           </nav>
 
-          <div className="flex items-center gap-2.5">
+          <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
             {user ? (
               <>
                 <Button
@@ -196,31 +208,57 @@ export function LandingPage() {
                 <div className="rounded-lg bg-[#6A7E3F]/[0.06] border border-[#6A7E3F]/18 p-3.5">
                   <span className="text-[11px] font-dm text-[#4C5C2D]/68">Indexed Indian Schemes</span>
                   <p className="font-dm font-bold text-2xl text-[#4C5C2D] tabular-nums mt-0.5">
-                    {overview?.total_schemes ?? 13}
+                    {overviewLoading ? '—' : (overview?.total_schemes ?? 0)}
                   </p>
                 </div>
                 <div className="rounded-lg bg-[#6A7E3F]/[0.06] border border-[#6A7E3F]/18 p-3.5">
                   <span className="text-[11px] font-dm text-[#4C5C2D]/68">Verified Official Portals</span>
                   <p className="font-dm font-bold text-2xl text-[#4C5C2D] tabular-nums mt-0.5">
-                    {overview?.verified_schemes ?? 12}
+                    {overviewLoading ? '—' : (overview?.verified_schemes ?? 0)}
                   </p>
                 </div>
               </div>
 
               <div className="space-y-2.5">
-                {(overview?.featured ?? []).slice(0, 2).map((item) => (
-                  <div
-                    key={item.id}
-                    className="rounded-lg border border-[#6A7E3F]/20 bg-[#FBF6F6] p-3.5 space-y-1"
-                  >
-                    <div className="flex items-center justify-between text-xs font-dm">
-                      <span className="font-semibold text-[#6A7E3F]">{item.scheme_category}</span>
-                      <span className="font-semibold text-[#4C5C2D] tabular-nums">{item.award_display}</span>
+                {overviewLoading ? (
+                  [0, 1].map((idx) => (
+                    <div
+                      key={idx}
+                      className="rounded-lg border border-[#6A7E3F]/16 bg-[#FBF6F6] p-3.5 space-y-2"
+                    >
+                      <div className="h-3 w-28 rounded sf-skeleton" />
+                      <div className="h-4 w-4/5 rounded sf-skeleton" />
+                      <div className="h-3 w-1/2 rounded sf-skeleton" />
                     </div>
-                    <p className="text-sm font-dm font-medium text-[#4C5C2D]">{item.name}</p>
-                    <p className="text-xs font-dm text-[#4C5C2D]/70">{item.portal_name}</p>
+                  ))
+                ) : overviewError ? (
+                  <div className="rounded-lg border border-[#4C5C2D]/25 bg-[#4C5C2D]/[0.05] p-3.5 text-xs font-dm text-[#4C5C2D]/82">
+                    {overviewError}
                   </div>
-                ))}
+                ) : (overview?.featured ?? []).length === 0 ? (
+                  <div className="rounded-lg border border-dashed border-[#6A7E3F]/28 p-3.5 text-xs font-dm text-[#4C5C2D]/75">
+                    Seed the Supabase <code className="font-semibold">scholarships</code> table to
+                    preview live Indian schemes here.
+                  </div>
+                ) : (
+                  (overview?.featured ?? []).slice(0, 2).map((item) => (
+                    <div
+                      key={item.id}
+                      className="rounded-lg border border-[#6A7E3F]/20 bg-[#FBF6F6] p-3.5 space-y-1"
+                    >
+                      <div className="flex items-center justify-between text-xs font-dm gap-2">
+                        <span className="font-semibold text-[#6A7E3F] truncate">
+                          {item.scheme_category}
+                        </span>
+                        <span className="font-semibold text-[#4C5C2D] tabular-nums shrink-0">
+                          {item.award_display}
+                        </span>
+                      </div>
+                      <p className="text-sm font-dm font-medium text-[#4C5C2D]">{item.name}</p>
+                      <p className="text-xs font-dm text-[#4C5C2D]/70">{item.portal_name}</p>
+                    </div>
+                  ))
+                )}
               </div>
 
               <Link to={primaryCtaTarget} className="block">

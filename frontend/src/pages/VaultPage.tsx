@@ -16,6 +16,7 @@ import {
   Button,
   Card,
   EmptyState,
+  ErrorState,
   Input,
   LoadingCards,
   Modal,
@@ -52,6 +53,7 @@ export function VaultPage() {
   const [documents, setDocuments] = useState<VaultDocument[]>([]);
   const [missing, setMissing] = useState<MissingDocumentRef[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
   const [activeCategory, setActiveCategory] = useState('All');
   const [previewDoc, setPreviewDoc] = useState<VaultDocument | null>(null);
 
@@ -68,12 +70,15 @@ export function VaultPage() {
 
   const loadVault = useCallback(async () => {
     setLoading(true);
+    setLoadError('');
     try {
       const res = await api.getVault();
       setDocuments(res.documents);
       setMissing(res.missing);
     } catch (e) {
-      notify(e instanceof Error ? e.message : 'Failed to load Document Vault', 'info');
+      const msg = e instanceof Error ? e.message : 'Failed to load Document Vault';
+      setLoadError(msg);
+      notify(msg, 'info');
     } finally {
       setLoading(false);
     }
@@ -192,6 +197,9 @@ export function VaultPage() {
 
             <form onSubmit={handleUpload} className="space-y-4">
               <div
+                role="button"
+                tabIndex={0}
+                aria-label="Select certificate or marksheet file"
                 onDragOver={(e) => {
                   e.preventDefault();
                   setDragActive(true);
@@ -203,6 +211,12 @@ export function VaultPage() {
                   handleFilePick(e.dataTransfer.files?.[0] || null);
                 }}
                 onClick={() => fileInputRef.current?.click()}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    fileInputRef.current?.click();
+                  }
+                }}
                 className={`rounded-xl border-2 border-dashed p-6 text-center cursor-pointer transition ${
                   dragActive
                     ? 'border-[#4C5C2D] bg-[#6A7E3F]/12'
@@ -288,7 +302,7 @@ export function VaultPage() {
                     Sensitive Student Data Protection
                   </h3>
                   <p className="text-xs font-dm text-[#FBF6F6]/75">
-                    Private local storage · Never exposed publicly
+                    Private account-scoped storage · Never exposed publicly
                   </p>
                 </div>
               </div>
@@ -365,6 +379,12 @@ export function VaultPage() {
 
         {loading ? (
           <LoadingCards count={4} />
+        ) : loadError ? (
+          <ErrorState
+            title="Unable to load Document Vault"
+            message={loadError}
+            onRetry={loadVault}
+          />
         ) : filtered.length === 0 ? (
           <EmptyState
             icon={<FolderLock className="w-5 h-5" />}

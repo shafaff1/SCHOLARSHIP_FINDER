@@ -19,6 +19,8 @@ import {
   Badge,
   Button,
   Card,
+  EmptyState,
+  ErrorState,
   Input,
   LoadingDashboard,
   ProgressBar,
@@ -38,21 +40,33 @@ export function EligibilityPage() {
   const [selectedId, setSelectedId] = useState<string>(id || '');
   const [detail, setDetail] = useState<EligibilityDetailResponse | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
   const [creatingApp, setCreatingApp] = useState(false);
   const [missingEdits, setMissingEdits] = useState<Record<string, string>>({});
   const [savingField, setSavingField] = useState(false);
 
-  useEffect(() => {
-    api
-      .getScholarships({ sort: 'match' })
-      .then((res) => {
-        setAllScholarships(res.items);
-        if (!id && res.items.length > 0) {
+  const loadListAndInitial = useCallback(async () => {
+    setLoadError('');
+    try {
+      const res = await api.getScholarships({ sort: 'match' });
+      setAllScholarships(res.items);
+      if (!id) {
+        if (res.items.length > 0) {
           setSelectedId(res.items[0].id);
+        } else {
+          setLoading(false);
         }
-      })
-      .catch(() => {});
+      }
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : 'Unable to load Indian scholarships.';
+      setLoadError(msg);
+      setLoading(false);
+    }
   }, [id]);
+
+  useEffect(() => {
+    loadListAndInitial();
+  }, [loadListAndInitial]);
 
   useEffect(() => {
     if (id) setSelectedId(id);
@@ -62,12 +76,15 @@ export function EligibilityPage() {
     async (targetId: string) => {
       if (!targetId) return;
       setLoading(true);
+      setLoadError('');
       try {
         const res = await api.getEligibility(targetId);
         setDetail(res);
         setMissingEdits({});
       } catch (e) {
-        notify(e instanceof Error ? e.message : 'Unable to load eligibility analysis', 'info');
+        const msg = e instanceof Error ? e.message : 'Unable to load eligibility analysis';
+        setLoadError(msg);
+        notify(msg, 'info');
       } finally {
         setLoading(false);
       }
@@ -102,9 +119,28 @@ export function EligibilityPage() {
 
   const handleSaveMissingProfile = async () => {
     if (!detail) return;
-    const updates = Object.fromEntries(
-      Object.entries(missingEdits).filter(([, v]) => v.trim().length > 0)
-    );
+    const numericFields = new Set([
+      'marks_10th',
+      'marks_12th',
+      'cgpa',
+      'family_income_inr',
+      'academic_year',
+    ]);
+    const updates: Record<string, string | number> = {};
+    for (const [k, raw] of Object.entries(missingEdits)) {
+      const trimmed = raw.trim();
+      if (!trimmed) continue;
+      if (numericFields.has(k)) {
+        const num = Number(trimmed);
+        if (Number.isNaN(num)) {
+          notify(`Enter a valid number for ${k.replace(/_/g, ' ')}.`, 'info');
+          return;
+        }
+        updates[k] = num;
+      } else {
+        updates[k] = trimmed;
+      }
+    }
     if (Object.keys(updates).length === 0) return;
 
     setSavingField(true);
@@ -117,6 +153,100 @@ export function EligibilityPage() {
     } finally {
       setSavingField(false);
     }
+  };
+
+  const renderMissingFieldControl = (field: string, label: string) => {
+    const val = missingEdits[field] || '';
+    const onValChange = (next: string) =>
+      setMissingEdits((prev) => ({ ...prev, [field]: next }));
+
+    const selectOptions: Record<string, Array<{ label: string; value: string }>> = {
+      nationality: [
+        { label: 'Select nationality...', value: '' },
+        { label: 'Indian', value: 'Indian' },
+        { label: 'OCI / Other Resident', value: 'OCI' },
+      ],
+      gender: [
+        { label: 'Select gender...', value: '' },
+        { label: 'Female', value: 'Female' },
+        { label: 'Male', value: 'Male' },
+        { label: 'Other', value: 'Other' },
+      ],
+      first_graduate: [
+        { label: 'Select first-graduate status...', value: '' },
+        { label: 'Yes', value: 'Yes' },
+        { label: 'No', value: 'No' },
+      ],
+      disability_status: [
+        { label: 'Select disability status...', value: '' },
+        { label: 'None', value: 'None' },
+        { label: 'Yes (40%+ Benchmark)', value: 'Yes (40%+ Benchmark)' },
+      ],
+      special_category: [
+        { label: 'Select special category...', value: '' },
+        { label: 'None', value: 'None' },
+        { label: 'Orphan', value: 'Orphan' },
+        { label: 'Armed Forces / CPMF Martyr Ward', value: 'Armed Forces Martyr Ward' },
+      ],
+      community_category: [
+        { label: 'Select category...', value: '' },
+        { label: 'General / OC', value: 'General' },
+        { label: 'OBC', value: 'OBC' },
+        { label: 'BC', value: 'BC' },
+        { label: 'MBC', value: 'MBC' },
+        { label: 'DNC', value: 'DNC' },
+        { label: 'SC', value: 'SC' },
+        { label: 'ST', value: 'ST' },
+        { label: 'SCC', value: 'SCC' },
+        { label: 'EWS', value: 'EWS' },
+      ],
+      institution_type: [
+        { label: 'Select institution type...', value: '' },
+        { label: 'Government', value: 'Government' },
+        { label: 'Government-Aided', value: 'Government-Aided' },
+        { label: 'Private Recognized', value: 'Private Recognized' },
+      ],
+      institution_recognition: [
+        { label: 'Select recognition...', value: '' },
+        { label: 'UGC / AICTE Recognized', value: 'UGC / AICTE Recognized' },
+        { label: 'AICTE Approved', value: 'AICTE Approved' },
+        { label: 'UGC Recognized', value: 'UGC Recognized' },
+        { label: 'State Technical Board', value: 'State Technical Board' },
+      ],
+      degree_level: [
+        { label: 'Select degree level...', value: '' },
+        { label: 'Class 10 / SSLC', value: 'Class 10 / SSLC' },
+        { label: 'Class 12 / HSC', value: 'Class 12 / HSC' },
+        { label: 'Diploma', value: 'Diploma' },
+        { label: 'UG', value: 'UG' },
+        { label: 'PG', value: 'PG' },
+        { label: 'ITI', value: 'ITI' },
+      ],
+    };
+
+    if (selectOptions[field]) {
+      return (
+        <Select
+          label={`Specify ${label}`}
+          value={val}
+          onChange={(e) => onValChange(e.target.value)}
+          options={selectOptions[field]}
+        />
+      );
+    }
+
+    const isNumeric = ['marks_10th', 'marks_12th', 'cgpa', 'family_income_inr', 'academic_year'].includes(field);
+    return (
+      <Input
+        label={`Specify ${label}`}
+        type={isNumeric ? 'number' : 'text'}
+        min={isNumeric ? 0 : undefined}
+        step={field === 'cgpa' ? '0.01' : field.startsWith('marks_') ? '0.1' : undefined}
+        placeholder={`Enter ${label.toLowerCase()}...`}
+        value={val}
+        onChange={(e) => onValChange(e.target.value)}
+      />
+    );
   };
 
   const ev = detail?.evaluation;
@@ -132,7 +262,7 @@ export function EligibilityPage() {
       subtitle="Transparent rule verification across nationality, state domicile, ₹ income ceiling, marks, and certificates"
       actions={
         allScholarships.length > 0 ? (
-          <div className="w-64 sm:w-80">
+          <div className="w-full sm:w-80 max-w-full">
             <Select
               aria-label="Select scholarship to analyze"
               value={selectedId}
@@ -146,8 +276,20 @@ export function EligibilityPage() {
         ) : undefined
       }
     >
-      {loading || !detail || !ev || !sch ? (
+      {loading ? (
         <LoadingDashboard />
+      ) : loadError ? (
+        <ErrorState
+          title="Unable to load eligibility analysis"
+          message={loadError}
+          onRetry={() => (selectedId ? loadDetail(selectedId) : loadListAndInitial())}
+        />
+      ) : !detail || !ev || !sch ? (
+        <EmptyState
+          icon={<Scale className="w-5 h-5" />}
+          title="No Indian scholarships found"
+          description="No schemes are currently available in the Supabase scholarships table."
+        />
       ) : (
         <div className="space-y-6">
           <Card padding="lg" className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-center">
@@ -376,18 +518,7 @@ export function EligibilityPage() {
                         className="rounded-lg bg-[#FBF6F6] border border-[#6A7E3F]/24 p-3.5 space-y-2"
                       >
                         <p className="text-xs font-dm text-[#4C5C2D]/75">{info.reason}</p>
-                        <Input
-                          label={`Specify ${info.label}`}
-                          placeholder={
-                            info.field === 'special_category'
-                              ? 'e.g. None, Orphan, Armed Forces Ward, or COVID-affected'
-                              : `Enter ${info.label.toLowerCase()}...`
-                          }
-                          value={missingEdits[info.field] || ''}
-                          onChange={(e) =>
-                            setMissingEdits((prev) => ({ ...prev, [info.field]: e.target.value }))
-                          }
-                        />
+                        {renderMissingFieldControl(info.field, info.label)}
                       </div>
                     ))}
                   </div>

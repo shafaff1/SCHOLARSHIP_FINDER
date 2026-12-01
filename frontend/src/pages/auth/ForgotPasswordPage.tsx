@@ -3,33 +3,42 @@ import { AlertCircle, ArrowRight, CheckCircle2 } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { AuthLayout } from '../../components/auth/AuthLayout';
 import { Button, Input } from '../../components/ui';
-import { api } from '../../lib/api';
+import { formatSupabaseAuthError, getSupabaseClient } from '../../lib/supabase';
 
 export function ForgotPasswordPage() {
   const [email, setEmail] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
   const [sentMessage, setSentMessage] = useState('');
-  const [devResetLink, setDevResetLink] = useState('');
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
     setSentMessage('');
-    setDevResetLink('');
 
-    if (!email.trim()) {
+    const trimmedEmail = email.trim();
+    if (!trimmedEmail) {
       setError('Enter the email address registered with your account.');
       return;
     }
 
     setSubmitting(true);
     try {
-      const res = await api.auth.forgotPassword(email.trim());
-      setSentMessage(res.message);
-      if (res.dev_reset_link) setDevResetLink(res.dev_reset_link);
+      const supabase = getSupabaseClient();
+      const { error: resetError } = await supabase.auth.resetPasswordForEmail(trimmedEmail, {
+        redirectTo: `${window.location.origin}/reset-password`,
+      });
+      if (resetError) {
+        setError(
+          formatSupabaseAuthError(resetError, 'Unable to send password reset instructions.')
+        );
+        return;
+      }
+      setSentMessage(
+        'If an account exists for that email address, a password reset link has been sent. Please check your inbox and spam folder.'
+      );
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to send password reset instructions.');
+      setError(formatSupabaseAuthError(err, 'Unable to send password reset instructions.'));
     } finally {
       setSubmitting(false);
     }
@@ -38,7 +47,7 @@ export function ForgotPasswordPage() {
   return (
     <AuthLayout
       title="Reset your password"
-      subtitle="Enter your student email address and we will issue a single-use password reset link valid for 30 minutes."
+      subtitle="Enter your student email address and we will send a secure password reset link via Supabase Auth."
       footer={
         <span>
           Remembered your password?{' '}
@@ -57,19 +66,11 @@ export function ForgotPasswordPage() {
         )}
 
         {sentMessage && (
-          <div className="rounded-lg bg-[#6A7E3F]/[0.08] border border-[#6A7E3F]/30 p-3.5 space-y-2 text-xs sm:text-sm font-dm text-[#4C5C2D]">
+          <div className="rounded-lg bg-[#6A7E3F]/[0.08] border border-[#6A7E3F]/30 p-3.5 text-xs sm:text-sm font-dm text-[#4C5C2D]">
             <div className="flex items-start gap-2">
               <CheckCircle2 className="w-4 h-4 text-[#6A7E3F] shrink-0 mt-0.5" />
               <span>{sentMessage}</span>
             </div>
-            {devResetLink && (
-              <Link
-                to={devResetLink}
-                className="block pl-6 text-xs font-semibold text-[#6A7E3F] underline"
-              >
-                Open password reset page (local dev link)
-              </Link>
-            )}
           </div>
         )}
 

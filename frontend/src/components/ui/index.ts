@@ -1,7 +1,7 @@
 export { Badge, StatusIndicator } from './Badge';
 export { Button } from './Button';
 export { Card } from './Card';
-export { EmptyState } from './EmptyState';
+export { EmptyState, ErrorState } from './EmptyState';
 export { Input, SearchBar, Select } from './Input';
 export { LoadingCards, LoadingDashboard } from './LoadingState';
 export { Modal } from './Modal';

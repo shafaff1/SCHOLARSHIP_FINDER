@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useId, useState } from 'react';
 import { Check, Eye, EyeOff } from 'lucide-react';
 
 export function PasswordField({
@@ -21,7 +21,8 @@ export function PasswordField({
   error?: string;
 }) {
   const [visible, setVisible] = useState(false);
-  const inputId = id || label.toLowerCase().replace(/\s+/g, '-');
+  const autoId = useId();
+  const inputId = id || `${label.toLowerCase().replace(/\s+/g, '-')}-${autoId}`;
 
   const rules = [
     { label: '8+ characters', ok: value.length >= 8 },

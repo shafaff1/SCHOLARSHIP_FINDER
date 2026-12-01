@@ -18,6 +18,7 @@ import {
   Badge,
   Button,
   Card,
+  ErrorState,
   LoadingDashboard,
   ProgressBar,
   ScholarshipCard,
@@ -31,15 +32,19 @@ import type { DashboardData } from '../types';
 export function DashboardPage() {
   const [data, setData] = useState<DashboardData | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
   const [scanning, setScanning] = useState(false);
   const { notify } = useToast();
 
   const load = useCallback(async () => {
+    setLoadError('');
     try {
       const res = await api.getDashboard();
       setData(res);
     } catch (e) {
-      notify(e instanceof Error ? e.message : 'Failed to load dashboard', 'info');
+      const msg = e instanceof Error ? e.message : 'Failed to load dashboard';
+      setLoadError(msg);
+      notify(msg, 'info');
     } finally {
       setLoading(false);
     }
@@ -112,8 +117,14 @@ export function DashboardPage() {
         </>
       }
     >
-      {loading || !data ? (
+      {loading ? (
         <LoadingDashboard />
+      ) : loadError || !data ? (
+        <ErrorState
+          title="Unable to load Command Center"
+          message={loadError || 'Dashboard metrics could not be loaded from Supabase.'}
+          onRetry={load}
+        />
       ) : (
         <div className="space-y-6">
           <section className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">

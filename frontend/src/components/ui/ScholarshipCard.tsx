@@ -82,7 +82,8 @@ export function ScholarshipCard({
                 type="button"
                 onClick={() => onToggleCompare(scholarship.id)}
                 title={compareSelected ? 'Remove from comparison' : 'Compare scholarship'}
-                aria-label="Compare scholarship"
+                aria-label={compareSelected ? 'Remove from comparison' : 'Compare scholarship'}
+                aria-pressed={compareSelected}
                 className={`p-2 rounded-lg border text-xs transition cursor-pointer ${
                   compareSelected
                     ? 'bg-[#4C5C2D] text-[#FBF6F6] border-[#4C5C2D]'
@@ -98,6 +99,7 @@ export function ScholarshipCard({
                 onClick={() => onToggleSave(scholarship.id)}
                 title={scholarship.saved ? 'Saved in shortlist' : 'Save scholarship'}
                 aria-label={scholarship.saved ? 'Remove bookmark' : 'Save scholarship'}
+                aria-pressed={scholarship.saved}
                 className={`p-2 rounded-lg border transition cursor-pointer ${
                   scholarship.saved
                     ? 'bg-[#6A7E3F]/14 text-[#4C5C2D] border-[#6A7E3F]'

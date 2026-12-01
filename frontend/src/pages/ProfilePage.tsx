@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
@@ -12,9 +12,10 @@ import {
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { PasswordField } from '../components/auth/PasswordField';
 import { AppShell } from '../components/layout/AppShell';
-import { Badge, Button, Card, Input, LoadingDashboard, Select, useToast } from '../components/ui';
+import { Badge, Button, Card, ErrorState, Input, LoadingDashboard, Select, useToast } from '../components/ui';
 import { useAuth } from '../context/AuthContext';
 import { api, formatCurrency } from '../lib/api';
+import { formatSupabaseAuthError, getSupabaseClient, validateStrongPassword } from '../lib/supabase';
 import type { StudentProfile } from '../types';
 
 const INDIAN_STATES = [
@@ -59,6 +60,8 @@ export function ProfilePage() {
   const { notify } = useToast();
 
   const [profile, setProfile] = useState<StudentProfile | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
   const [saving, setSaving] = useState(false);
 
   // Account & Password state
@@ -70,12 +73,24 @@ export function ProfilePage() {
   const [pwError, setPwError] = useState('');
   const [resendingVerify, setResendingVerify] = useState(false);
 
-  useEffect(() => {
-    api
-      .getProfile()
-      .then(setProfile)
-      .catch((e) => notify(e instanceof Error ? e.message : 'Failed to load profile', 'info'));
+  const loadProfile = useCallback(async () => {
+    setLoading(true);
+    setLoadError('');
+    try {
+      const res = await api.getProfile();
+      setProfile(res);
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : 'Failed to load profile';
+      setLoadError(msg);
+      notify(msg, 'info');
+    } finally {
+      setLoading(false);
+    }
   }, [notify]);
+
+  useEffect(() => {
+    loadProfile();
+  }, [loadProfile]);
 
   const toggleCertificate = (cert: string) => {
     if (!profile) return;
@@ -118,24 +133,50 @@ export function ProfilePage() {
     e.preventDefault();
     setPwError('');
     setPwMessage('');
+
+    if (!currentPassword) {
+      setPwError('Enter your current password to verify your identity.');
+      return;
+    }
+    const pwErr = validateStrongPassword(newPassword);
+    if (pwErr) {
+      setPwError(pwErr);
+      return;
+    }
     if (newPassword !== confirmNewPassword) {
       setPwError('New passwords do not match.');
       return;
     }
+    if (!user?.email) {
+      setPwError('No verified account email found for this session.');
+      return;
+    }
+
     setChangingPw(true);
     try {
-      const res = await api.auth.changePassword({
-        current_password: currentPassword,
-        new_password: newPassword,
-        confirm_password: confirmNewPassword,
+      const supabase = getSupabaseClient();
+      const { error: verifyErr } = await supabase.auth.signInWithPassword({
+        email: user.email,
+        password: currentPassword,
       });
-      setPwMessage(res.message);
+      if (verifyErr) {
+        setPwError('Current password is incorrect.');
+        return;
+      }
+
+      const { error: updateErr } = await supabase.auth.updateUser({ password: newPassword });
+      if (updateErr) {
+        setPwError(formatSupabaseAuthError(updateErr, 'Could not change password.'));
+        return;
+      }
+
+      setPwMessage('Password updated cleanly.');
       setCurrentPassword('');
       setNewPassword('');
       setConfirmNewPassword('');
       notify('Password updated cleanly.');
     } catch (err) {
-      setPwError(err instanceof Error ? err.message : 'Could not change password.');
+      setPwError(formatSupabaseAuthError(err, 'Could not change password.'));
     } finally {
       setChangingPw(false);
     }
@@ -145,10 +186,21 @@ export function ProfilePage() {
     if (!user?.email) return;
     setResendingVerify(true);
     try {
-      const res = await api.auth.resendVerification(user.email);
-      notify(res.message);
+      const supabase = getSupabaseClient();
+      const { error: resendErr } = await supabase.auth.resend({
+        type: 'signup',
+        email: user.email,
+        options: {
+          emailRedirectTo: `${window.location.origin}/verify-email`,
+        },
+      });
+      if (resendErr) {
+        notify(formatSupabaseAuthError(resendErr, 'Failed to send verification email'), 'info');
+        return;
+      }
+      notify('Verification email sent. Check your inbox and spam folder.');
     } catch (err) {
-      notify(err instanceof Error ? err.message : 'Failed to send verification email', 'info');
+      notify(formatSupabaseAuthError(err, 'Failed to send verification email'), 'info');
     } finally {
       setResendingVerify(false);
     }
@@ -164,8 +216,14 @@ export function ProfilePage() {
       subtitle="Used exclusively for Central Government, State Government, CSR, and NGO eligibility evaluation"
       studentName={profile?.full_name || user?.full_name}
     >
-      {!profile ? (
+      {loading ? (
         <LoadingDashboard />
+      ) : loadError || !profile ? (
+        <ErrorState
+          title="Unable to load your student profile"
+          message={loadError || 'Profile data could not be loaded from Supabase.'}
+          onRetry={loadProfile}
+        />
       ) : (
         <div className="max-w-5xl space-y-6">
           {!profile.onboarding_completed && (
@@ -330,6 +388,8 @@ export function ProfilePage() {
                 <Input
                   label="10th / SSLC Marks (%)"
                   type="number"
+                  min={0}
+                  max={100}
                   step="0.1"
                   placeholder="e.g. 94.2"
                   value={profile.marks_10th ?? ''}
@@ -343,6 +403,8 @@ export function ProfilePage() {
                 <Input
                   label="12th / HSC Marks (%) *"
                   type="number"
+                  min={0}
+                  max={100}
                   step="0.1"
                   placeholder="e.g. 91.8"
                   value={profile.marks_12th ?? ''}
@@ -356,6 +418,8 @@ export function ProfilePage() {
                 <Input
                   label="Current CGPA (Out of 10)"
                   type="number"
+                  min={0}
+                  max={10}
                   step="0.01"
                   placeholder="e.g. 8.85"
                   value={profile.cgpa ?? ''}
@@ -369,6 +433,7 @@ export function ProfilePage() {
                 <Input
                   label="Annual Family Income (₹ INR) *"
                   type="number"
+                  min={0}
                   placeholder="e.g. 220000"
                   hint={`Formatted: ${formatCurrency(profile.family_income_inr)}`}
                   value={profile.family_income_inr ?? ''}
@@ -561,8 +626,9 @@ export function ProfilePage() {
                   Active Sessions
                 </h3>
                 <p className="text-xs font-dm text-[#4C5C2D]/75 leading-relaxed">
-                  Your session is secured via an HttpOnly signed token stored server-side. Sign out
-                  on this device or revoke all active sessions across browsers.
+                  Your account session is authenticated by Supabase Auth and scoped by PostgreSQL
+                  Row Level Security. Sign out on this device or revoke all active sessions across
+                  browsers.
                 </p>
                 <div className="flex flex-wrap gap-2 pt-1">
                   <Button

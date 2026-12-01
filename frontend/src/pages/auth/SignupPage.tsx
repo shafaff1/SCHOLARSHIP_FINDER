@@ -5,11 +5,13 @@ import { AuthLayout } from '../../components/auth/AuthLayout';
 import { PasswordField } from '../../components/auth/PasswordField';
 import { Button, Input, Modal, useToast } from '../../components/ui';
 import { useAuth } from '../../context/AuthContext';
+import { ensureUserProfile } from '../../lib/api';
 import {
   formatSupabaseAuthError,
   getSupabaseClient,
   getSupabaseOnboardingStatus,
   mapSupabaseUserToAuthUser,
+  validateStrongPassword,
 } from '../../lib/supabase';
 
 export function SignupPage() {
@@ -55,13 +57,9 @@ export function SignupPage() {
       setError('Please enter your email address.');
       return;
     }
-    if (
-      password.length < 8 ||
-      !/[A-Z]/.test(password) ||
-      !/[a-z]/.test(password) ||
-      !/\d/.test(password)
-    ) {
-      setError('Password must be at least 8 characters and include uppercase, lowercase, and a number.');
+    const pwErr = validateStrongPassword(password);
+    if (pwErr) {
+      setError(pwErr);
       return;
     }
     if (password !== confirmPassword) {
@@ -116,7 +114,14 @@ export function SignupPage() {
       }
 
       const mappedUser = mapSupabaseUserToAuthUser(data.user);
-      const isCompleted = getSupabaseOnboardingStatus(data.user);
+      let isCompleted = getSupabaseOnboardingStatus(data.user);
+      try {
+        const profile = await ensureUserProfile(data.user);
+        mappedUser.full_name = profile.full_name || mappedUser.full_name;
+        isCompleted = profile.onboarding_completed;
+      } catch {
+        // Proceed cleanly; Profile page surfaces exact setup errors if DB isn't initialized yet.
+      }
       setAuthenticatedState(mappedUser, isCompleted);
       notify('Account created! Complete your Indian student profile to see eligible awards.');
       navigate(isCompleted ? '/dashboard' : '/profile?onboarding=1', { replace: true });
@@ -293,9 +298,9 @@ export function SignupPage() {
             portals such as NSP or State SSP.
           </p>
           <p>
-            <strong>3. Security:</strong> Passwords are hashed using salted cryptographic
-            scrypt; sessions are stored in HttpOnly cookies and can be revoked anytime from your
-            account security panel.
+            <strong>3. Security:</strong> Authentication and session tokens are managed securely
+            through Supabase Auth, and your database records are isolated behind PostgreSQL Row
+            Level Security policies.
           </p>
         </div>
       </Modal>

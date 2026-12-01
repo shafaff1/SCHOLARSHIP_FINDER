@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useId } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { X } from 'lucide-react';
 
@@ -17,6 +17,7 @@ export function Modal({
   maxWidth?: string;
   children: React.ReactNode;
 }) {
+  const titleId = useId();
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
@@ -41,6 +42,7 @@ export function Modal({
           <motion.div
             role="dialog"
             aria-modal="true"
+            aria-labelledby={titleId}
             initial={{ opacity: 0, y: 10, scale: 0.98 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: 8, scale: 0.98 }}
@@ -49,7 +51,7 @@ export function Modal({
           >
             <div className="flex items-start justify-between gap-4 px-6 py-4 border-b border-[#6A7E3F]/18 bg-[#6A7E3F]/[0.04]">
               <div>
-                <h2 className="font-montserrat font-bold text-base sm:text-lg text-[#4C5C2D]">
+                <h2 id={titleId} className="font-montserrat font-bold text-base sm:text-lg text-[#4C5C2D]">
                   {title}
                 </h2>
                 {subtitle && (
