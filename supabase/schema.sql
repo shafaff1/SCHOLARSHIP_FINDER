@@ -1,9 +1,11 @@
--- ScholarFind AI (India) — Supabase PostgreSQL Schema, RLS Policies & Seed Data
+-- ScholarFind AI (India) — Idempotent Supabase PostgreSQL Schema, RLS Policies & Seed Data
 -- Run this complete script in Supabase Dashboard -> SQL Editor -> New Query -> Run.
--- It safely creates missing tables/columns, enables strict Row Level Security (RLS),
--- creates an auth user signup trigger, and seeds verified Indian scholarship schemes.
+-- Safe to re-run: preserves existing tables, UUID column types, scholarships,
+-- saved_scholarships, applications, and existing user profiles.
 
 create extension if not exists pgcrypto;
+
+grant usage on schema public to anon, authenticated;
 
 -- 1. PROFILES TABLE (Strictly isolated per authenticated user via auth.uid())
 create table if not exists public.profiles (
@@ -115,15 +117,27 @@ create trigger on_auth_user_created
   after insert on auth.users
   for each row execute function public.handle_new_user();
 
+-- Backfill missing profile rows for any existing authenticated users
+insert into public.profiles (id, full_name, email, nationality, onboarding_completed, updated_at)
+select
+  u.id,
+  coalesce(nullif(trim(u.raw_user_meta_data ->> 'full_name'), ''), split_part(coalesce(u.email, ''), '@', 1), 'Student'),
+  coalesce(u.email, ''),
+  'Indian',
+  false,
+  now()
+from auth.users u
+on conflict (id) do nothing;
 
--- 2. SCHOLARSHIPS CATALOG TABLE (India-only schemes; public read, admin/service write only)
+
+-- 2. SCHOLARSHIPS CATALOG TABLE (UUID primary key; public read, service write only)
 create table if not exists public.scholarships (
-  id text primary key,
+  id uuid primary key default gen_random_uuid(),
   name text not null,
-  provider text not null,
-  scheme_category text not null,
-  state_scope text not null,
-  portal_name text not null,
+  provider text not null default '',
+  scheme_category text not null default '',
+  state_scope text not null default 'All India',
+  portal_name text not null default '',
   official_url text not null default '',
   submission_mode text not null default '',
   degree_levels jsonb not null default '[]'::jsonb,
@@ -131,7 +145,7 @@ create table if not exists public.scholarships (
   fields jsonb not null default '[]'::jsonb,
   award_amount integer not null default 0,
   award_display text not null default '',
-  deadline text not null,
+  deadline text not null default '',
   verified_source boolean not null default true,
   source_domain text not null default '',
   renewal_rule text not null default '',
@@ -142,6 +156,8 @@ create table if not exists public.scholarships (
   created_at timestamptz not null default now()
 );
 
+alter table public.scholarships alter column id set default gen_random_uuid();
+alter table public.scholarships add column if not exists name text not null default '';
 alter table public.scholarships add column if not exists provider text not null default '';
 alter table public.scholarships add column if not exists scheme_category text not null default '';
 alter table public.scholarships add column if not exists state_scope text not null default 'All India';
@@ -174,17 +190,18 @@ create policy "Scholarships are publicly readable"
   using (true);
 
 
--- 3. SAVED SCHOLARSHIPS TABLE (Per-user shortlist, strictly isolated via auth.uid())
+-- 3. SAVED SCHOLARSHIPS TABLE (UUID keys, strictly isolated via auth.uid())
 create table if not exists public.saved_scholarships (
   id uuid primary key default gen_random_uuid(),
   user_id uuid not null references auth.users(id) on delete cascade,
-  scholarship_id text not null references public.scholarships(id) on delete cascade,
+  scholarship_id uuid not null references public.scholarships(id) on delete cascade,
   created_at timestamptz not null default now(),
   unique (user_id, scholarship_id)
 );
 
+alter table public.saved_scholarships alter column id set default gen_random_uuid();
 alter table public.saved_scholarships add column if not exists user_id uuid references auth.users(id) on delete cascade;
-alter table public.saved_scholarships add column if not exists scholarship_id text references public.scholarships(id) on delete cascade;
+alter table public.saved_scholarships add column if not exists scholarship_id uuid references public.scholarships(id) on delete cascade;
 alter table public.saved_scholarships add column if not exists created_at timestamptz not null default now();
 
 create unique index if not exists idx_saved_scholarships_user_scheme
@@ -213,11 +230,11 @@ create policy "Users can delete own saved scholarships"
   using (auth.uid() = user_id);
 
 
--- 4. APPLICATIONS TABLE (Per-user checklists, manual portal tracking & timeline)
+-- 4. APPLICATIONS TABLE (UUID keys, strictly isolated via auth.uid())
 create table if not exists public.applications (
-  id text primary key default ('app-' || substr(replace(gen_random_uuid()::text, '-', ''), 1, 10)),
+  id uuid primary key default gen_random_uuid(),
   user_id uuid not null references auth.users(id) on delete cascade,
-  scholarship_id text not null references public.scholarships(id) on delete cascade,
+  scholarship_id uuid not null references public.scholarships(id) on delete cascade,
   status text not null default 'Drafting',
   progress integer not null default 0,
   portal_reference text not null default '',
@@ -231,8 +248,9 @@ create table if not exists public.applications (
   unique (user_id, scholarship_id)
 );
 
+alter table public.applications alter column id set default gen_random_uuid();
 alter table public.applications add column if not exists user_id uuid references auth.users(id) on delete cascade;
-alter table public.applications add column if not exists scholarship_id text references public.scholarships(id) on delete cascade;
+alter table public.applications add column if not exists scholarship_id uuid references public.scholarships(id) on delete cascade;
 alter table public.applications add column if not exists status text not null default 'Drafting';
 alter table public.applications add column if not exists progress integer not null default 0;
 alter table public.applications add column if not exists portal_reference text not null default '';
@@ -279,7 +297,7 @@ create policy "Users can delete own applications"
 
 -- 5. DOCUMENTS VAULT TABLE (Private student certificate metadata & verification status)
 create table if not exists public.documents (
-  id text primary key default ('doc-' || substr(replace(gen_random_uuid()::text, '-', ''), 1, 10)),
+  id uuid primary key default gen_random_uuid(),
   user_id uuid not null references auth.users(id) on delete cascade,
   title text not null,
   category text not null,
@@ -365,7 +383,7 @@ create policy "Users can update own autopilot config"
 
 
 create table if not exists public.agent_tasks (
-  id text primary key default ('task-' || substr(replace(gen_random_uuid()::text, '-', ''), 1, 10)),
+  id uuid primary key default gen_random_uuid(),
   user_id uuid not null references auth.users(id) on delete cascade,
   title text not null,
   description text not null default '',
@@ -390,7 +408,7 @@ create policy "Users can manage own agent tasks"
 
 
 create table if not exists public.agent_logs (
-  id text primary key default ('log-' || substr(replace(gen_random_uuid()::text, '-', ''), 1, 10)),
+  id uuid primary key default gen_random_uuid(),
   user_id uuid not null references auth.users(id) on delete cascade,
   action_type text not null,
   action_title text not null,
@@ -418,310 +436,448 @@ create policy "Users can insert own agent logs"
   with check (auth.uid() = user_id);
 
 
--- 7. SEED CURATED INDIA SCHOLARSHIPS REGISTRY (Idempotent)
-insert into public.scholarships (
-  id, name, provider, scheme_category, state_scope, portal_name, official_url, submission_mode,
-  degree_levels, courses, fields, award_amount, award_display, deadline, verified_source,
-  source_domain, renewal_rule, description, criteria, required_docs, featured
-)
-values
-(
-  'sch-aicte-pragati',
-  'AICTE Pragati Scholarship Scheme for Girl Students',
-  'All India Council for Technical Education (AICTE)',
-  'Government of India',
-  'All India',
-  'National Scholarship Portal (NSP)',
-  'https://scholarships.gov.in',
-  'Manual submission required on National Scholarship Portal (NSP) with One-Time Registration (OTR)',
-  '["UG","Diploma"]'::jsonb,
-  '["B.E.","B.Tech","Polytechnic"]'::jsonb,
-  '["Engineering","Technical"]'::jsonb,
-  50000,
-  '₹50,000 / year',
-  to_char(current_date + 18, 'YYYY-MM-DD'),
-  true,
-  'scholarships.gov.in',
-  'Renewal requires passing current academic year without backlogs and 75%+ attendance.',
-  'Central Government AICTE scheme supporting meritorious girl students admitted to first/second year (lateral entry) of AICTE-approved technical degree or diploma courses.',
-  '[{"id":"c1","label":"Indian Nationality","field":"nationality","op":"eq","value":"Indian","weight":20,"required":true},{"id":"c2","label":"Female Applicant","field":"gender","op":"eq","value":"Female","weight":20,"required":true},{"id":"c3","label":"Technical Degree / Diploma (B.E., B.Tech, Polytechnic)","field":"course","op":"in","value":["B.E.","B.Tech","Polytechnic"],"weight":25,"required":true},{"id":"c4","label":"Annual Family Income <= ₹8,00,000","field":"family_income_inr","op":"lte","value":800000,"weight":20,"required":true},{"id":"c5","label":"AICTE / UGC Recognized Institution","field":"institution_recognition","op":"in","value":["UGC / AICTE Recognized","AICTE Approved"],"weight":15,"required":true}]'::jsonb,
-  '["Aadhaar","10th Marksheet","12th Marksheet","Income Certificate","Admission Proof","Bonafide Certificate","Bank Passbook"]'::jsonb,
-  true
-),
-(
-  'sch-nsp-csss',
-  'Central Sector Scheme of Scholarship (CSSS)',
-  'Ministry of Education, Government of India',
-  'Government of India',
-  'All India',
-  'National Scholarship Portal (NSP)',
-  'https://scholarships.gov.in',
-  'Manual submission required on National Scholarship Portal (NSP) and institute nodal verification',
-  '["UG","PG"]'::jsonb,
-  '["B.E.","B.Tech","B.Sc","B.Com","B.A.","MBBS","M.E. / M.Tech","M.Sc"]'::jsonb,
-  '["Engineering","Science","Commerce","Arts","Medical"]'::jsonb,
-  20000,
-  '₹12,000 – ₹20,000 / year',
-  to_char(current_date + 26, 'YYYY-MM-DD'),
-  true,
-  'scholarships.gov.in',
-  'Minimum 50% marks and 75% attendance in previous semester/year for annual renewal on NSP.',
-  'Department of Higher Education merit-cum-means scholarship for top 20th percentile Class 12 / HSC students pursuing regular UG or PG degrees in India.',
-  '[{"id":"c1","label":"Indian Nationality","field":"nationality","op":"eq","value":"Indian","weight":20,"required":true},{"id":"c2","label":"Class 12 / HSC Marks >= 80%","field":"marks_12th","op":"gte","value":80,"weight":30,"required":true},{"id":"c3","label":"Annual Family Income <= ₹4,50,000","field":"family_income_inr","op":"lte","value":450000,"weight":25,"required":true},{"id":"c4","label":"UG or PG Regular Enrollment","field":"degree_level","op":"in","value":["UG","PG"],"weight":15,"required":true},{"id":"c5","label":"Recognized Indian University / College","field":"institution_recognition","op":"in","value":["UGC / AICTE Recognized","AICTE Approved","UGC Recognized"],"weight":10,"required":true}]'::jsonb,
-  '["Aadhaar","12th Marksheet","Income Certificate","Bonafide Certificate","Bank Passbook","Passport-size Photograph"]'::jsonb,
-  true
-),
-(
-  'sch-tn-first-grad',
-  'Tamil Nadu First Graduate Tuition Fee Concession',
-  'Department of Higher Education, Govt. of Tamil Nadu',
-  'State Government',
-  'Tamil Nadu',
-  'Tamil Nadu State Scholarship / TNEA Portal',
-  'https://ssp.tn.gov.in',
-  'Manual verification via Tamil Nadu SSP & College Nodal Officer',
-  '["UG"]'::jsonb,
-  '["B.E.","B.Tech","MBBS"]'::jsonb,
-  '["Engineering","Medical","Professional"]'::jsonb,
-  25000,
-  '₹25,000 / year Tuition Waiver',
-  to_char(current_date + 14, 'YYYY-MM-DD'),
-  true,
-  'ssp.tn.gov.in',
-  'Continued regular academic promotion verified by college principal each academic year.',
-  'State welfare tuition concession for Tamil Nadu domiciled students who are the first graduate in their family entering professional UG courses.',
-  '[{"id":"c1","label":"Indian Nationality","field":"nationality","op":"eq","value":"Indian","weight":15,"required":true},{"id":"c2","label":"Tamil Nadu State Domicile","field":"state","op":"eq","value":"Tamil Nadu","weight":25,"required":true},{"id":"c3","label":"First-Generation Graduate Status (Yes)","field":"first_graduate","op":"eq","value":"Yes","weight":35,"required":true},{"id":"c4","label":"Professional UG Course (B.E./B.Tech/MBBS)","field":"course","op":"in","value":["B.E.","B.Tech","MBBS"],"weight":25,"required":true}]'::jsonb,
-  '["First Graduate Certificate","Domicile Certificate","Community Certificate","12th Marksheet","Admission Proof","Aadhaar"]'::jsonb,
-  true
-),
-(
-  'sch-tn-bcmbc',
-  'Tamil Nadu BC / MBC / DNC Post-Matric Scholarship',
-  'BC, MBC & Minorities Welfare Dept., Govt. of Tamil Nadu',
-  'State Government',
-  'Tamil Nadu',
-  'Tamil Nadu State Scholarship Portal (SSP)',
-  'https://ssp.tn.gov.in',
-  'Manual submission via TN SSP and college UMIS institutional endorsement',
-  '["UG","PG","Diploma","ITI"]'::jsonb,
-  '["B.E.","B.Tech","B.Sc","B.Com","B.A.","Polytechnic","ITI"]'::jsonb,
-  '["Engineering","Science","Commerce","Arts","Polytechnic"]'::jsonb,
-  18000,
-  '₹18,000 / year Fee + Maintenance',
-  to_char(current_date + 22, 'YYYY-MM-DD'),
-  true,
-  'ssp.tn.gov.in',
-  'Renewal requires clean academic progression and verified semester attendance.',
-  'Post-matric state scholarship reimbursing special fees, exam fees, and maintenance allowance for BC, MBC, and DNC students in Tamil Nadu.',
-  '[{"id":"c1","label":"Tamil Nadu State Domicile","field":"state","op":"eq","value":"Tamil Nadu","weight":25,"required":true},{"id":"c2","label":"Community Category (BC / MBC / DNC)","field":"community_category","op":"in","value":["BC","MBC","DNC"],"weight":30,"required":true},{"id":"c3","label":"Annual Family Income <= ₹2,50,000","field":"family_income_inr","op":"lte","value":250000,"weight":30,"required":true},{"id":"c4","label":"Government or Recognized College","field":"institution_type","op":"in","value":["Government","Government-Aided","Private Recognized"],"weight":15,"required":true}]'::jsonb,
-  '["Aadhaar","Community Certificate","Income Certificate","Bonafide Certificate","Semester Marksheets","Bank Passbook"]'::jsonb,
-  false
-),
-(
-  'sch-ffe-india',
-  'Foundation for Excellence (FFE) Engineering & Medical Grant',
-  'Foundation for Excellence India Trust',
-  'NGO & Trust',
-  'All India',
-  'FFE Scholar Portal',
-  'https://ffe.org',
-  'Manual portal application on ffe.org followed by facilitator interview',
-  '["UG"]'::jsonb,
-  '["B.E.","B.Tech","MBBS"]'::jsonb,
-  '["Engineering","Medical"]'::jsonb,
-  50000,
-  '₹50,000 / year',
-  to_char(current_date + 30, 'YYYY-MM-DD'),
-  true,
-  'ffe.org',
-  'Maintain CGPA >= 7.0 or equivalent marks and participate in FFE mentorship modules.',
-  'National merit-cum-means NGO scholarship supporting financially constrained students enrolled in B.E., B.Tech, and MBBS programs across India.',
-  '[{"id":"c1","label":"Indian Nationality","field":"nationality","op":"eq","value":"Indian","weight":15,"required":true},{"id":"c2","label":"Course (B.E. / B.Tech / MBBS)","field":"course","op":"in","value":["B.E.","B.Tech","MBBS"],"weight":25,"required":true},{"id":"c3","label":"Class 12 / HSC Marks >= 70%","field":"marks_12th","op":"gte","value":70,"weight":25,"required":true},{"id":"c4","label":"Annual Family Income <= ₹3,00,000","field":"family_income_inr","op":"lte","value":300000,"weight":35,"required":true}]'::jsonb,
-  '["10th Marksheet","12th Marksheet","Admission Proof","Income Certificate","Bonafide Certificate","Bank Passbook","Signature"]'::jsonb,
-  false
-),
-(
-  'sch-hdfc-ecss',
-  'HDFC Bank Parivartan''s ECSS Programme (UG/PG)',
-  'HDFC Bank CSR Initiative',
-  'Private & CSR',
-  'All India',
-  'HDFC Parivartan Scholarship Portal',
-  'https://www.hdfcbankecss.com',
-  'Manual online submission through CSR scholarship portal',
-  '["UG","PG","Diploma"]'::jsonb,
-  '["B.E.","B.Tech","B.Sc","B.Com","B.A.","MBBS","Polytechnic"]'::jsonb,
-  '["Engineering","Medical","Science","Commerce","Arts"]'::jsonb,
-  75000,
-  '₹50,000 – ₹75,000 / year',
-  to_char(current_date + 34, 'YYYY-MM-DD'),
-  true,
-  'hdfcbankecss.com',
-  'One-time annual disbursement; re-application evaluated on latest semester academic record.',
-  'CSR merit-cum-means financial assistance supporting students in India facing personal or family financial distress to continue higher education.',
-  '[{"id":"c1","label":"Indian Nationality","field":"nationality","op":"eq","value":"Indian","weight":20,"required":true},{"id":"c2","label":"Previous Marks >= 55% (12th / UG)","field":"marks_12th","op":"gte","value":55,"weight":25,"required":true},{"id":"c3","label":"Annual Family Income <= ₹2,50,000","field":"family_income_inr","op":"lte","value":250000,"weight":35,"required":true},{"id":"c4","label":"Recognized Indian College","field":"institution_recognition","op":"in","value":["UGC / AICTE Recognized","AICTE Approved","UGC Recognized"],"weight":20,"required":true}]'::jsonb,
-  '["Admission Proof","College ID","Income Certificate","12th Marksheet","Semester Marksheets","Bank Passbook","Passport-size Photograph"]'::jsonb,
-  false
-),
-(
-  'sch-reliance-ug',
-  'Reliance Foundation Undergraduate Scholarship',
-  'Reliance Foundation',
-  'Corporate & Foundation',
-  'All India',
-  'Reliance Foundation Scholarships Portal',
-  'https://www.scholarships.reliancefoundation.org',
-  'Manual portal application + mandatory online aptitude test',
-  '["UG"]'::jsonb,
-  '["B.E.","B.Tech","B.Sc","B.Com","B.A."]'::jsonb,
-  '["Engineering","Science","Commerce","Arts"]'::jsonb,
-  50000,
-  '₹50,000 / year (Up to ₹2,00,000)',
-  to_char(current_date + 41, 'YYYY-MM-DD'),
-  true,
-  'scholarships.reliancefoundation.org',
-  'Satisfactory academic progression across UG semesters.',
-  'Merit-cum-means national foundation award for 5,000 undergraduate scholars across all streams in recognized Indian colleges.',
-  '[{"id":"c1","label":"Indian Resident Citizen","field":"nationality","op":"eq","value":"Indian","weight":20,"required":true},{"id":"c2","label":"First-Year UG Enrollment (Year 1)","field":"academic_year","op":"lte","value":1,"weight":30,"required":true},{"id":"c3","label":"Class 12 / HSC Marks >= 60%","field":"marks_12th","op":"gte","value":60,"weight":25,"required":true},{"id":"c4","label":"Annual Family Income <= ₹15,00,000","field":"family_income_inr","op":"lte","value":1500000,"weight":25,"required":true}]'::jsonb,
-  '["10th Marksheet","12th Marksheet","Bonafide Certificate","Income Certificate","Passport-size Photograph","Bank Account Details"]'::jsonb,
-  false
-),
-(
-  'sch-aicte-swanath',
-  'AICTE Swanath Scholarship Scheme',
-  'All India Council for Technical Education (AICTE)',
-  'Government of India',
-  'All India',
-  'National Scholarship Portal (NSP)',
-  'https://scholarships.gov.in',
-  'Manual submission required on NSP with category supporting certificates',
-  '["UG","Diploma"]'::jsonb,
-  '["B.E.","B.Tech","Polytechnic"]'::jsonb,
-  '["Engineering","Technical"]'::jsonb,
-  50000,
-  '₹50,000 / year',
-  to_char(current_date + 28, 'YYYY-MM-DD'),
-  true,
-  'scholarships.gov.in',
-  'Annual promotion verification by institution on NSP.',
-  'AICTE technical education support for orphans, wards of parents lost to COVID-19, and wards of Armed Forces / Central Paramilitary Forces martyred in action.',
-  '[{"id":"c1","label":"Indian Nationality","field":"nationality","op":"eq","value":"Indian","weight":20,"required":true},{"id":"c2","label":"Technical Degree / Diploma Course","field":"course","op":"in","value":["B.E.","B.Tech","Polytechnic"],"weight":25,"required":true},{"id":"c3","label":"Annual Family Income <= ₹8,00,000","field":"family_income_inr","op":"lte","value":800000,"weight":20,"required":true},{"id":"c4","label":"Swanath Eligible Special Category","field":"special_category","op":"non_empty","value":true,"weight":35,"required":true}]'::jsonb,
-  '["Aadhaar","10th Marksheet","12th Marksheet","Income Certificate","Bonafide Certificate","Bank Passbook"]'::jsonb,
-  false
-),
-(
-  'sch-tn-scst',
-  'Tamil Nadu Adi Dravidar & Tribal Welfare Post-Matric Scholarship',
-  'Adi Dravidar & Tribal Welfare Dept., Govt. of Tamil Nadu',
-  'State Government',
-  'Tamil Nadu',
-  'Tamil Nadu State Scholarship Portal (SSP)',
-  'https://ssp.tn.gov.in',
-  'Manual portal application on TN SSP and college verification',
-  '["UG","PG","Diploma","ITI"]'::jsonb,
-  '["B.E.","B.Tech","B.Sc","B.Com","B.A.","MBBS","Polytechnic","ITI"]'::jsonb,
-  '["Engineering","Medical","Science","Commerce","Arts","Polytechnic"]'::jsonb,
-  35000,
-  'Up to ₹35,000 Fee + Maintenance',
-  to_char(current_date + 25, 'YYYY-MM-DD'),
-  true,
-  'ssp.tn.gov.in',
-  'Minimum 75% attendance and annual promotion verification.',
-  'State post-matric scholarship covering compulsory non-refundable tuition fees and monthly maintenance allowance for SC/ST/SCC students in Tamil Nadu.',
-  '[{"id":"c1","label":"Tamil Nadu State Domicile","field":"state","op":"eq","value":"Tamil Nadu","weight":25,"required":true},{"id":"c2","label":"Community Category (SC / ST / SCC)","field":"community_category","op":"in","value":["SC","ST","SCC"],"weight":45,"required":true},{"id":"c3","label":"Annual Family Income <= ₹2,50,000","field":"family_income_inr","op":"lte","value":250000,"weight":30,"required":true}]'::jsonb,
-  '["Aadhaar","Caste Certificate","Income Certificate","Bonafide Certificate","College ID","Previous Academic Records","Bank Passbook"]'::jsonb,
-  false
-),
-(
-  'sch-nsp-depwd',
-  'Post-Matric Scholarship for Students with Disabilities',
-  'Dept. of Empowerment of Persons with Disabilities (MSJE)',
-  'Government of India',
-  'All India',
-  'National Scholarship Portal (NSP)',
-  'https://scholarships.gov.in',
-  'Manual submission required on NSP with UDID / Disability Certificate',
-  '["UG","PG","Diploma"]'::jsonb,
-  '["B.E.","B.Tech","B.Sc","B.Com","B.A.","MBBS","Polytechnic"]'::jsonb,
-  '["Engineering","Medical","Science","Commerce","Arts"]'::jsonb,
-  42000,
-  '₹42,000 Fee + Disability Allowance',
-  to_char(current_date + 36, 'YYYY-MM-DD'),
-  true,
-  'scholarships.gov.in',
-  'Satisfactory academic promotion verified by institution.',
-  'Ministry of Social Justice and Empowerment scholarship covering tuition reimbursement, book grant, and assistive allowance for students with benchmark disabilities.',
-  '[{"id":"c1","label":"Indian Nationality","field":"nationality","op":"eq","value":"Indian","weight":20,"required":true},{"id":"c2","label":"Benchmark Disability (>= 40%)","field":"disability_status","op":"eq","value":"Yes (40%+ Benchmark)","weight":50,"required":true},{"id":"c3","label":"Annual Family Income <= ₹2,50,000","field":"family_income_inr","op":"lte","value":250000,"weight":30,"required":true}]'::jsonb,
-  '["Disability Certificate","Aadhaar","Income Certificate","Bonafide Certificate","Previous Academic Records","Bank Passbook"]'::jsonb,
-  false
-),
-(
-  'sch-ugc-ishan-uday',
-  'UGC Ishan Uday Special Scholarship (North Eastern Region)',
-  'University Grants Commission (UGC)',
-  'Government of India',
-  'North Eastern States',
-  'National Scholarship Portal (NSP) — UGC',
-  'https://scholarships.gov.in',
-  'Manual submission required on NSP with NER Domicile Certificate',
-  '["UG"]'::jsonb,
-  '["B.E.","B.Tech","B.Sc","B.Com","B.A.","MBBS"]'::jsonb,
-  '["Engineering","Medical","Science","Commerce","Arts"]'::jsonb,
-  96000,
-  '₹96,000 / year (₹8,000/month)',
-  to_char(current_date + 32, 'YYYY-MM-DD'),
-  true,
-  'scholarships.gov.in',
-  'Continuous regular study without year drop.',
-  'UGC special scholarship promoting higher education access for domiciled students of the North Eastern Region enrolled in recognized Indian universities.',
-  '[{"id":"c1","label":"North Eastern State Domicile","field":"state","op":"in","value":["Assam","Arunachal Pradesh","Manipur","Meghalaya","Mizoram","Nagaland","Sikkim","Tripura"],"weight":45,"required":true},{"id":"c2","label":"Annual Family Income <= ₹4,50,000","field":"family_income_inr","op":"lte","value":450000,"weight":30,"required":true},{"id":"c3","label":"UG Degree Enrollment","field":"degree_level","op":"eq","value":"UG","weight":25,"required":true}]'::jsonb,
-  '["Domicile Certificate","Income Certificate","12th Marksheet","Bonafide Certificate","Aadhaar","Bank Passbook"]'::jsonb,
-  false
-),
-(
-  'sch-regional-trust-unverified',
-  'Southern Engineering Alumni Bursary (Unverified Notice)',
-  'Independent Alumni Collective',
-  'Private & Trust',
-  'Tamil Nadu',
-  'External Notice (Unverified)',
-  '',
-  'Official portal unverified — verify directly with college scholarship cell before sharing documents',
-  '["UG"]'::jsonb,
-  '["B.E.","B.Tech"]'::jsonb,
-  '["Engineering"]'::jsonb,
-  30000,
-  '₹30,000 (Unverified)',
-  to_char(current_date + 45, 'YYYY-MM-DD'),
-  false,
-  'Unverified source',
-  'Terms not verified from an official trust registry.',
-  'Circulated college notice lacking an official verified trust portal or published notification PDF. Highlighted transparently as unverified.',
-  '[{"id":"c1","label":"Tamil Nadu Engineering College","field":"state","op":"eq","value":"Tamil Nadu","weight":50,"required":true},{"id":"c2","label":"CGPA >= 8.0","field":"cgpa","op":"gte","value":8.0,"weight":50,"required":true}]'::jsonb,
-  '["College ID","Semester Marksheets"]'::jsonb,
-  false
-),
-(
-  'sch-closed-merit-cycle',
-  'INSPIRE Scholarship for Higher Education (Previous Cycle)',
-  'Department of Science & Technology (DST), Govt. of India',
-  'Government of India',
-  'All India',
-  'DST INSPIRE Online Portal',
-  'https://online-inspire.gov.in',
-  'Manual portal application on online-inspire.gov.in (current cycle closed)',
-  '["UG","PG"]'::jsonb,
-  '["B.Sc","M.Sc"]'::jsonb,
-  '["Basic & Natural Sciences"]'::jsonb,
-  80000,
-  '₹80,000 / year',
-  to_char(current_date - 6, 'YYYY-MM-DD'),
-  true,
-  'online-inspire.gov.in',
-  'Minimum 7.0 CGPA or 60% annual marks in natural sciences.',
-  'DST scholarship supporting top 1% Class 12 board students pursuing B.Sc/Integrated M.Sc in natural sciences. Shown to track closed/expired cycles accurately.',
-  '[{"id":"c1","label":"Indian Nationality","field":"nationality","op":"eq","value":"Indian","weight":25,"required":true},{"id":"c2","label":"Natural Sciences Course (B.Sc / M.Sc)","field":"course","op":"in","value":["B.Sc","M.Sc"],"weight":45,"required":true},{"id":"c3","label":"Class 12 Marks >= 90%","field":"marks_12th","op":"gte","value":90,"weight":30,"required":true}]'::jsonb,
-  '["12th Marksheet","Bonafide Certificate","Bank Passbook"]'::jsonb,
-  false
-)
-on conflict (id) do nothing;
+-- 7. SEED CURATED INDIA SCHOLARSHIPS REGISTRY (Valid UUIDs, idempotent, preserves existing rows)
+do $$
+begin
+  if not exists (
+    select 1 from public.scholarships s
+    where s.id = 'a1000000-0000-4000-8000-000000000001'::uuid
+       or lower(trim(s.name)) = lower('AICTE Pragati Scholarship Scheme for Girl Students')
+  ) then
+    insert into public.scholarships (
+      id, name, provider, scheme_category, state_scope, portal_name, official_url, submission_mode,
+      degree_levels, courses, fields, award_amount, award_display, deadline, verified_source,
+      source_domain, renewal_rule, description, criteria, required_docs, featured
+    ) values (
+      'a1000000-0000-4000-8000-000000000001'::uuid,
+      'AICTE Pragati Scholarship Scheme for Girl Students',
+      'All India Council for Technical Education (AICTE)',
+      'Government of India',
+      'All India',
+      'National Scholarship Portal (NSP)',
+      'https://scholarships.gov.in',
+      'Manual submission required on National Scholarship Portal (NSP) with One-Time Registration (OTR)',
+      '["UG","Diploma"]'::jsonb,
+      '["B.E.","B.Tech","Polytechnic"]'::jsonb,
+      '["Engineering","Technical"]'::jsonb,
+      50000,
+      '₹50,000 / year',
+      '2026-12-19',
+      true,
+      'scholarships.gov.in',
+      'Renewal requires passing current academic year without backlogs and 75%+ attendance.',
+      'Central Government AICTE scheme supporting meritorious girl students admitted to first/second year (lateral entry) of AICTE-approved technical degree or diploma courses.',
+      '[{"id":"c1","label":"Indian Nationality","field":"nationality","op":"eq","value":"Indian","weight":20,"required":true},{"id":"c2","label":"Female Applicant","field":"gender","op":"eq","value":"Female","weight":20,"required":true},{"id":"c3","label":"Technical Degree / Diploma (B.E., B.Tech, Polytechnic)","field":"course","op":"in","value":["B.E.","B.Tech","Polytechnic"],"weight":25,"required":true},{"id":"c4","label":"Annual Family Income <= ₹8,00,000","field":"family_income_inr","op":"lte","value":800000,"weight":20,"required":true},{"id":"c5","label":"AICTE / UGC Recognized Institution","field":"institution_recognition","op":"in","value":["UGC / AICTE Recognized","AICTE Approved"],"weight":15,"required":true}]'::jsonb,
+      '["Aadhaar","10th Marksheet","12th Marksheet","Income Certificate","Admission Proof","Bonafide Certificate","Bank Passbook"]'::jsonb,
+      true
+    );
+  end if;
+
+  if not exists (
+    select 1 from public.scholarships s
+    where s.id = 'a1000000-0000-4000-8000-000000000002'::uuid
+       or lower(trim(s.name)) = lower('Central Sector Scheme of Scholarship (CSSS)')
+  ) then
+    insert into public.scholarships (
+      id, name, provider, scheme_category, state_scope, portal_name, official_url, submission_mode,
+      degree_levels, courses, fields, award_amount, award_display, deadline, verified_source,
+      source_domain, renewal_rule, description, criteria, required_docs, featured
+    ) values (
+      'a1000000-0000-4000-8000-000000000002'::uuid,
+      'Central Sector Scheme of Scholarship (CSSS)',
+      'Ministry of Education, Government of India',
+      'Government of India',
+      'All India',
+      'National Scholarship Portal (NSP)',
+      'https://scholarships.gov.in',
+      'Manual submission required on National Scholarship Portal (NSP) and institute nodal verification',
+      '["UG","PG"]'::jsonb,
+      '["B.E.","B.Tech","B.Sc","B.Com","B.A.","MBBS","M.E. / M.Tech","M.Sc"]'::jsonb,
+      '["Engineering","Science","Commerce","Arts","Medical"]'::jsonb,
+      20000,
+      '₹12,000 – ₹20,000 / year',
+      '2026-12-27',
+      true,
+      'scholarships.gov.in',
+      'Minimum 50% marks and 75% attendance in previous semester/year for annual renewal on NSP.',
+      'Department of Higher Education merit-cum-means scholarship for top 20th percentile Class 12 / HSC students pursuing regular UG or PG degrees in India.',
+      '[{"id":"c1","label":"Indian Nationality","field":"nationality","op":"eq","value":"Indian","weight":20,"required":true},{"id":"c2","label":"Class 12 / HSC Marks >= 80%","field":"marks_12th","op":"gte","value":80,"weight":30,"required":true},{"id":"c3","label":"Annual Family Income <= ₹4,50,000","field":"family_income_inr","op":"lte","value":450000,"weight":25,"required":true},{"id":"c4","label":"UG or PG Regular Enrollment","field":"degree_level","op":"in","value":["UG","PG"],"weight":15,"required":true},{"id":"c5","label":"Recognized Indian University / College","field":"institution_recognition","op":"in","value":["UGC / AICTE Recognized","AICTE Approved","UGC Recognized"],"weight":10,"required":true}]'::jsonb,
+      '["Aadhaar","12th Marksheet","Income Certificate","Bonafide Certificate","Bank Passbook","Passport-size Photograph"]'::jsonb,
+      true
+    );
+  end if;
+
+  if not exists (
+    select 1 from public.scholarships s
+    where s.id = 'a1000000-0000-4000-8000-000000000003'::uuid
+       or lower(trim(s.name)) = lower('Tamil Nadu First Graduate Tuition Fee Concession')
+  ) then
+    insert into public.scholarships (
+      id, name, provider, scheme_category, state_scope, portal_name, official_url, submission_mode,
+      degree_levels, courses, fields, award_amount, award_display, deadline, verified_source,
+      source_domain, renewal_rule, description, criteria, required_docs, featured
+    ) values (
+      'a1000000-0000-4000-8000-000000000003'::uuid,
+      'Tamil Nadu First Graduate Tuition Fee Concession',
+      'Department of Higher Education, Govt. of Tamil Nadu',
+      'State Government',
+      'Tamil Nadu',
+      'Tamil Nadu State Scholarship / TNEA Portal',
+      'https://ssp.tn.gov.in',
+      'Manual verification via Tamil Nadu SSP & College Nodal Officer',
+      '["UG"]'::jsonb,
+      '["B.E.","B.Tech","MBBS"]'::jsonb,
+      '["Engineering","Medical","Professional"]'::jsonb,
+      25000,
+      '₹25,000 / year Tuition Waiver',
+      '2026-12-15',
+      true,
+      'ssp.tn.gov.in',
+      'Continued regular academic promotion verified by college principal each academic year.',
+      'State welfare tuition concession for Tamil Nadu domiciled students who are the first graduate in their family entering professional UG courses.',
+      '[{"id":"c1","label":"Indian Nationality","field":"nationality","op":"eq","value":"Indian","weight":15,"required":true},{"id":"c2","label":"Tamil Nadu State Domicile","field":"state","op":"eq","value":"Tamil Nadu","weight":25,"required":true},{"id":"c3","label":"First-Generation Graduate Status (Yes)","field":"first_graduate","op":"eq","value":"Yes","weight":35,"required":true},{"id":"c4","label":"Professional UG Course (B.E./B.Tech/MBBS)","field":"course","op":"in","value":["B.E.","B.Tech","MBBS"],"weight":25,"required":true}]'::jsonb,
+      '["First Graduate Certificate","Domicile Certificate","Community Certificate","12th Marksheet","Admission Proof","Aadhaar"]'::jsonb,
+      true
+    );
+  end if;
+
+  if not exists (
+    select 1 from public.scholarships s
+    where s.id = 'a1000000-0000-4000-8000-000000000004'::uuid
+       or lower(trim(s.name)) = lower('Tamil Nadu BC / MBC / DNC Post-Matric Scholarship')
+  ) then
+    insert into public.scholarships (
+      id, name, provider, scheme_category, state_scope, portal_name, official_url, submission_mode,
+      degree_levels, courses, fields, award_amount, award_display, deadline, verified_source,
+      source_domain, renewal_rule, description, criteria, required_docs, featured
+    ) values (
+      'a1000000-0000-4000-8000-000000000004'::uuid,
+      'Tamil Nadu BC / MBC / DNC Post-Matric Scholarship',
+      'BC, MBC & Minorities Welfare Dept., Govt. of Tamil Nadu',
+      'State Government',
+      'Tamil Nadu',
+      'Tamil Nadu State Scholarship Portal (SSP)',
+      'https://ssp.tn.gov.in',
+      'Manual submission via TN SSP and college UMIS institutional endorsement',
+      '["UG","PG","Diploma","ITI"]'::jsonb,
+      '["B.E.","B.Tech","B.Sc","B.Com","B.A.","Polytechnic","ITI"]'::jsonb,
+      '["Engineering","Science","Commerce","Arts","Polytechnic"]'::jsonb,
+      18000,
+      '₹18,000 / year Fee + Maintenance',
+      '2026-12-23',
+      true,
+      'ssp.tn.gov.in',
+      'Renewal requires clean academic progression and verified semester attendance.',
+      'Post-matric state scholarship reimbursing special fees, exam fees, and maintenance allowance for BC, MBC, and DNC students in Tamil Nadu.',
+      '[{"id":"c1","label":"Tamil Nadu State Domicile","field":"state","op":"eq","value":"Tamil Nadu","weight":25,"required":true},{"id":"c2","label":"Community Category (BC / MBC / DNC)","field":"community_category","op":"in","value":["BC","MBC","DNC"],"weight":30,"required":true},{"id":"c3","label":"Annual Family Income <= ₹2,50,000","field":"family_income_inr","op":"lte","value":250000,"weight":30,"required":true},{"id":"c4","label":"Government or Recognized College","field":"institution_type","op":"in","value":["Government","Government-Aided","Private Recognized"],"weight":15,"required":true}]'::jsonb,
+      '["Aadhaar","Community Certificate","Income Certificate","Bonafide Certificate","Semester Marksheets","Bank Passbook"]'::jsonb,
+      false
+    );
+  end if;
+
+  if not exists (
+    select 1 from public.scholarships s
+    where s.id = 'a1000000-0000-4000-8000-000000000005'::uuid
+       or lower(trim(s.name)) = lower('Foundation for Excellence (FFE) Engineering & Medical Grant')
+  ) then
+    insert into public.scholarships (
+      id, name, provider, scheme_category, state_scope, portal_name, official_url, submission_mode,
+      degree_levels, courses, fields, award_amount, award_display, deadline, verified_source,
+      source_domain, renewal_rule, description, criteria, required_docs, featured
+    ) values (
+      'a1000000-0000-4000-8000-000000000005'::uuid,
+      'Foundation for Excellence (FFE) Engineering & Medical Grant',
+      'Foundation for Excellence India Trust',
+      'NGO & Trust',
+      'All India',
+      'FFE Scholar Portal',
+      'https://ffe.org',
+      'Manual portal application on ffe.org followed by facilitator interview',
+      '["UG"]'::jsonb,
+      '["B.E.","B.Tech","MBBS"]'::jsonb,
+      '["Engineering","Medical"]'::jsonb,
+      50000,
+      '₹50,000 / year',
+      '2026-12-31',
+      true,
+      'ffe.org',
+      'Maintain CGPA >= 7.0 or equivalent marks and participate in FFE mentorship modules.',
+      'National merit-cum-means NGO scholarship supporting financially constrained students enrolled in B.E., B.Tech, and MBBS programs across India.',
+      '[{"id":"c1","label":"Indian Nationality","field":"nationality","op":"eq","value":"Indian","weight":15,"required":true},{"id":"c2","label":"Course (B.E. / B.Tech / MBBS)","field":"course","op":"in","value":["B.E.","B.Tech","MBBS"],"weight":25,"required":true},{"id":"c3","label":"Class 12 / HSC Marks >= 70%","field":"marks_12th","op":"gte","value":70,"weight":25,"required":true},{"id":"c4","label":"Annual Family Income <= ₹3,00,000","field":"family_income_inr","op":"lte","value":300000,"weight":35,"required":true}]'::jsonb,
+      '["10th Marksheet","12th Marksheet","Admission Proof","Income Certificate","Bonafide Certificate","Bank Passbook","Signature"]'::jsonb,
+      false
+    );
+  end if;
+
+  if not exists (
+    select 1 from public.scholarships s
+    where s.id = 'a1000000-0000-4000-8000-000000000006'::uuid
+       or lower(trim(s.name)) = lower('HDFC Bank Parivartan''s ECSS Programme (UG/PG)')
+  ) then
+    insert into public.scholarships (
+      id, name, provider, scheme_category, state_scope, portal_name, official_url, submission_mode,
+      degree_levels, courses, fields, award_amount, award_display, deadline, verified_source,
+      source_domain, renewal_rule, description, criteria, required_docs, featured
+    ) values (
+      'a1000000-0000-4000-8000-000000000006'::uuid,
+      'HDFC Bank Parivartan''s ECSS Programme (UG/PG)',
+      'HDFC Bank CSR Initiative',
+      'Private & CSR',
+      'All India',
+      'HDFC Parivartan Scholarship Portal',
+      'https://www.hdfcbankecss.com',
+      'Manual online submission through CSR scholarship portal',
+      '["UG","PG","Diploma"]'::jsonb,
+      '["B.E.","B.Tech","B.Sc","B.Com","B.A.","MBBS","Polytechnic"]'::jsonb,
+      '["Engineering","Medical","Science","Commerce","Arts"]'::jsonb,
+      75000,
+      '₹50,000 – ₹75,000 / year',
+      '2027-01-04',
+      true,
+      'hdfcbankecss.com',
+      'One-time annual disbursement; re-application evaluated on latest semester academic record.',
+      'CSR merit-cum-means financial assistance supporting students in India facing personal or family financial distress to continue higher education.',
+      '[{"id":"c1","label":"Indian Nationality","field":"nationality","op":"eq","value":"Indian","weight":20,"required":true},{"id":"c2","label":"Previous Marks >= 55% (12th / UG)","field":"marks_12th","op":"gte","value":55,"weight":25,"required":true},{"id":"c3","label":"Annual Family Income <= ₹2,50,000","field":"family_income_inr","op":"lte","value":250000,"weight":35,"required":true},{"id":"c4","label":"Recognized Indian College","field":"institution_recognition","op":"in","value":["UGC / AICTE Recognized","AICTE Approved","UGC Recognized"],"weight":20,"required":true}]'::jsonb,
+      '["Admission Proof","College ID","Income Certificate","12th Marksheet","Semester Marksheets","Bank Passbook","Passport-size Photograph"]'::jsonb,
+      false
+    );
+  end if;
+
+  if not exists (
+    select 1 from public.scholarships s
+    where s.id = 'a1000000-0000-4000-8000-000000000007'::uuid
+       or lower(trim(s.name)) = lower('Reliance Foundation Undergraduate Scholarship')
+  ) then
+    insert into public.scholarships (
+      id, name, provider, scheme_category, state_scope, portal_name, official_url, submission_mode,
+      degree_levels, courses, fields, award_amount, award_display, deadline, verified_source,
+      source_domain, renewal_rule, description, criteria, required_docs, featured
+    ) values (
+      'a1000000-0000-4000-8000-000000000007'::uuid,
+      'Reliance Foundation Undergraduate Scholarship',
+      'Reliance Foundation',
+      'Corporate & Foundation',
+      'All India',
+      'Reliance Foundation Scholarships Portal',
+      'https://www.scholarships.reliancefoundation.org',
+      'Manual portal application + mandatory online aptitude test',
+      '["UG"]'::jsonb,
+      '["B.E.","B.Tech","B.Sc","B.Com","B.A."]'::jsonb,
+      '["Engineering","Science","Commerce","Arts"]'::jsonb,
+      50000,
+      '₹50,000 / year (Up to ₹2,00,000)',
+      '2027-01-11',
+      true,
+      'scholarships.reliancefoundation.org',
+      'Satisfactory academic progression across UG semesters.',
+      'Merit-cum-means national foundation award for 5,000 undergraduate scholars across all streams in recognized Indian colleges.',
+      '[{"id":"c1","label":"Indian Resident Citizen","field":"nationality","op":"eq","value":"Indian","weight":20,"required":true},{"id":"c2","label":"First-Year UG Enrollment (Year 1)","field":"academic_year","op":"lte","value":1,"weight":30,"required":true},{"id":"c3","label":"Class 12 / HSC Marks >= 60%","field":"marks_12th","op":"gte","value":60,"weight":25,"required":true},{"id":"c4","label":"Annual Family Income <= ₹15,00,000","field":"family_income_inr","op":"lte","value":1500000,"weight":25,"required":true}]'::jsonb,
+      '["10th Marksheet","12th Marksheet","Bonafide Certificate","Income Certificate","Passport-size Photograph","Bank Account Details"]'::jsonb,
+      false
+    );
+  end if;
+
+  if not exists (
+    select 1 from public.scholarships s
+    where s.id = 'a1000000-0000-4000-8000-000000000008'::uuid
+       or lower(trim(s.name)) = lower('AICTE Swanath Scholarship Scheme')
+  ) then
+    insert into public.scholarships (
+      id, name, provider, scheme_category, state_scope, portal_name, official_url, submission_mode,
+      degree_levels, courses, fields, award_amount, award_display, deadline, verified_source,
+      source_domain, renewal_rule, description, criteria, required_docs, featured
+    ) values (
+      'a1000000-0000-4000-8000-000000000008'::uuid,
+      'AICTE Swanath Scholarship Scheme',
+      'All India Council for Technical Education (AICTE)',
+      'Government of India',
+      'All India',
+      'National Scholarship Portal (NSP)',
+      'https://scholarships.gov.in',
+      'Manual submission required on NSP with category supporting certificates',
+      '["UG","Diploma"]'::jsonb,
+      '["B.E.","B.Tech","Polytechnic"]'::jsonb,
+      '["Engineering","Technical"]'::jsonb,
+      50000,
+      '₹50,000 / year',
+      '2026-12-29',
+      true,
+      'scholarships.gov.in',
+      'Annual promotion verification by institution on NSP.',
+      'AICTE technical education support for orphans, wards of parents lost to COVID-19, and wards of Armed Forces / Central Paramilitary Forces martyred in action.',
+      '[{"id":"c1","label":"Indian Nationality","field":"nationality","op":"eq","value":"Indian","weight":20,"required":true},{"id":"c2","label":"Technical Degree / Diploma Course","field":"course","op":"in","value":["B.E.","B.Tech","Polytechnic"],"weight":25,"required":true},{"id":"c3","label":"Annual Family Income <= ₹8,00,000","field":"family_income_inr","op":"lte","value":800000,"weight":20,"required":true},{"id":"c4","label":"Swanath Eligible Special Category","field":"special_category","op":"non_empty","value":true,"weight":35,"required":true}]'::jsonb,
+      '["Aadhaar","10th Marksheet","12th Marksheet","Income Certificate","Bonafide Certificate","Bank Passbook"]'::jsonb,
+      false
+    );
+  end if;
+
+  if not exists (
+    select 1 from public.scholarships s
+    where s.id = 'a1000000-0000-4000-8000-000000000009'::uuid
+       or lower(trim(s.name)) = lower('Tamil Nadu Adi Dravidar & Tribal Welfare Post-Matric Scholarship')
+  ) then
+    insert into public.scholarships (
+      id, name, provider, scheme_category, state_scope, portal_name, official_url, submission_mode,
+      degree_levels, courses, fields, award_amount, award_display, deadline, verified_source,
+      source_domain, renewal_rule, description, criteria, required_docs, featured
+    ) values (
+      'a1000000-0000-4000-8000-000000000009'::uuid,
+      'Tamil Nadu Adi Dravidar & Tribal Welfare Post-Matric Scholarship',
+      'Adi Dravidar & Tribal Welfare Dept., Govt. of Tamil Nadu',
+      'State Government',
+      'Tamil Nadu',
+      'Tamil Nadu State Scholarship Portal (SSP)',
+      'https://ssp.tn.gov.in',
+      'Manual portal application on TN SSP and college verification',
+      '["UG","PG","Diploma","ITI"]'::jsonb,
+      '["B.E.","B.Tech","B.Sc","B.Com","B.A.","MBBS","Polytechnic","ITI"]'::jsonb,
+      '["Engineering","Medical","Science","Commerce","Arts","Polytechnic"]'::jsonb,
+      35000,
+      'Up to ₹35,000 Fee + Maintenance',
+      '2026-12-26',
+      true,
+      'ssp.tn.gov.in',
+      'Minimum 75% attendance and annual promotion verification.',
+      'State post-matric scholarship covering compulsory non-refundable tuition fees and monthly maintenance allowance for SC/ST/SCC students in Tamil Nadu.',
+      '[{"id":"c1","label":"Tamil Nadu State Domicile","field":"state","op":"eq","value":"Tamil Nadu","weight":25,"required":true},{"id":"c2","label":"Community Category (SC / ST / SCC)","field":"community_category","op":"in","value":["SC","ST","SCC"],"weight":45,"required":true},{"id":"c3","label":"Annual Family Income <= ₹2,50,000","field":"family_income_inr","op":"lte","value":250000,"weight":30,"required":true}]'::jsonb,
+      '["Aadhaar","Caste Certificate","Income Certificate","Bonafide Certificate","College ID","Previous Academic Records","Bank Passbook"]'::jsonb,
+      false
+    );
+  end if;
+
+  if not exists (
+    select 1 from public.scholarships s
+    where s.id = 'a1000000-0000-4000-8000-000000000010'::uuid
+       or lower(trim(s.name)) = lower('Post-Matric Scholarship for Students with Disabilities')
+  ) then
+    insert into public.scholarships (
+      id, name, provider, scheme_category, state_scope, portal_name, official_url, submission_mode,
+      degree_levels, courses, fields, award_amount, award_display, deadline, verified_source,
+      source_domain, renewal_rule, description, criteria, required_docs, featured
+    ) values (
+      'a1000000-0000-4000-8000-000000000010'::uuid,
+      'Post-Matric Scholarship for Students with Disabilities',
+      'Dept. of Empowerment of Persons with Disabilities (MSJE)',
+      'Government of India',
+      'All India',
+      'National Scholarship Portal (NSP)',
+      'https://scholarships.gov.in',
+      'Manual submission required on NSP with UDID / Disability Certificate',
+      '["UG","PG","Diploma"]'::jsonb,
+      '["B.E.","B.Tech","B.Sc","B.Com","B.A.","MBBS","Polytechnic"]'::jsonb,
+      '["Engineering","Medical","Science","Commerce","Arts"]'::jsonb,
+      42000,
+      '₹42,000 Fee + Disability Allowance',
+      '2027-01-06',
+      true,
+      'scholarships.gov.in',
+      'Satisfactory academic promotion verified by institution.',
+      'Ministry of Social Justice and Empowerment scholarship covering tuition reimbursement, book grant, and assistive allowance for students with benchmark disabilities.',
+      '[{"id":"c1","label":"Indian Nationality","field":"nationality","op":"eq","value":"Indian","weight":20,"required":true},{"id":"c2","label":"Benchmark Disability (>= 40%)","field":"disability_status","op":"eq","value":"Yes (40%+ Benchmark)","weight":50,"required":true},{"id":"c3","label":"Annual Family Income <= ₹2,50,000","field":"family_income_inr","op":"lte","value":250000,"weight":30,"required":true}]'::jsonb,
+      '["Disability Certificate","Aadhaar","Income Certificate","Bonafide Certificate","Previous Academic Records","Bank Passbook"]'::jsonb,
+      false
+    );
+  end if;
+
+  if not exists (
+    select 1 from public.scholarships s
+    where s.id = 'a1000000-0000-4000-8000-000000000011'::uuid
+       or lower(trim(s.name)) = lower('UGC Ishan Uday Special Scholarship (North Eastern Region)')
+  ) then
+    insert into public.scholarships (
+      id, name, provider, scheme_category, state_scope, portal_name, official_url, submission_mode,
+      degree_levels, courses, fields, award_amount, award_display, deadline, verified_source,
+      source_domain, renewal_rule, description, criteria, required_docs, featured
+    ) values (
+      'a1000000-0000-4000-8000-000000000011'::uuid,
+      'UGC Ishan Uday Special Scholarship (North Eastern Region)',
+      'University Grants Commission (UGC)',
+      'Government of India',
+      'North Eastern States',
+      'National Scholarship Portal (NSP) — UGC',
+      'https://scholarships.gov.in',
+      'Manual submission required on NSP with NER Domicile Certificate',
+      '["UG"]'::jsonb,
+      '["B.E.","B.Tech","B.Sc","B.Com","B.A.","MBBS"]'::jsonb,
+      '["Engineering","Medical","Science","Commerce","Arts"]'::jsonb,
+      96000,
+      '₹96,000 / year (₹8,000/month)',
+      '2027-01-02',
+      true,
+      'scholarships.gov.in',
+      'Continuous regular study without year drop.',
+      'UGC special scholarship promoting higher education access for domiciled students of the North Eastern Region enrolled in recognized Indian universities.',
+      '[{"id":"c1","label":"North Eastern State Domicile","field":"state","op":"in","value":["Assam","Arunachal Pradesh","Manipur","Meghalaya","Mizoram","Nagaland","Sikkim","Tripura"],"weight":45,"required":true},{"id":"c2","label":"Annual Family Income <= ₹4,50,000","field":"family_income_inr","op":"lte","value":450000,"weight":30,"required":true},{"id":"c3","label":"UG Degree Enrollment","field":"degree_level","op":"eq","value":"UG","weight":25,"required":true}]'::jsonb,
+      '["Domicile Certificate","Income Certificate","12th Marksheet","Bonafide Certificate","Aadhaar","Bank Passbook"]'::jsonb,
+      false
+    );
+  end if;
+
+  if not exists (
+    select 1 from public.scholarships s
+    where s.id = 'a1000000-0000-4000-8000-000000000012'::uuid
+       or lower(trim(s.name)) = lower('Southern Engineering Alumni Bursary (Unverified Notice)')
+  ) then
+    insert into public.scholarships (
+      id, name, provider, scheme_category, state_scope, portal_name, official_url, submission_mode,
+      degree_levels, courses, fields, award_amount, award_display, deadline, verified_source,
+      source_domain, renewal_rule, description, criteria, required_docs, featured
+    ) values (
+      'a1000000-0000-4000-8000-000000000012'::uuid,
+      'Southern Engineering Alumni Bursary (Unverified Notice)',
+      'Independent Alumni Collective',
+      'Private & Trust',
+      'Tamil Nadu',
+      'External Notice (Unverified)',
+      '',
+      'Official portal unverified — verify directly with college scholarship cell before sharing documents',
+      '["UG"]'::jsonb,
+      '["B.E.","B.Tech"]'::jsonb,
+      '["Engineering"]'::jsonb,
+      30000,
+      '₹30,000 (Unverified)',
+      '2027-01-15',
+      false,
+      'Unverified source',
+      'Terms not verified from an official trust registry.',
+      'Circulated college notice lacking an official verified trust portal or published notification PDF. Highlighted transparently as unverified.',
+      '[{"id":"c1","label":"Tamil Nadu Engineering College","field":"state","op":"eq","value":"Tamil Nadu","weight":50,"required":true},{"id":"c2","label":"CGPA >= 8.0","field":"cgpa","op":"gte","value":8.0,"weight":50,"required":true}]'::jsonb,
+      '["College ID","Semester Marksheets"]'::jsonb,
+      false
+    );
+  end if;
+
+  if not exists (
+    select 1 from public.scholarships s
+    where s.id = 'a1000000-0000-4000-8000-000000000013'::uuid
+       or lower(trim(s.name)) = lower('INSPIRE Scholarship for Higher Education (Previous Cycle)')
+  ) then
+    insert into public.scholarships (
+      id, name, provider, scheme_category, state_scope, portal_name, official_url, submission_mode,
+      degree_levels, courses, fields, award_amount, award_display, deadline, verified_source,
+      source_domain, renewal_rule, description, criteria, required_docs, featured
+    ) values (
+      'a1000000-0000-4000-8000-000000000013'::uuid,
+      'INSPIRE Scholarship for Higher Education (Previous Cycle)',
+      'Department of Science & Technology (DST), Govt. of India',
+      'Government of India',
+      'All India',
+      'DST INSPIRE Online Portal',
+      'https://online-inspire.gov.in',
+      'Manual portal application on online-inspire.gov.in (current cycle closed)',
+      '["UG","PG"]'::jsonb,
+      '["B.Sc","M.Sc"]'::jsonb,
+      '["Basic & Natural Sciences"]'::jsonb,
+      80000,
+      '₹80,000 / year',
+      '2026-11-25',
+      true,
+      'online-inspire.gov.in',
+      'Minimum 7.0 CGPA or 60% annual marks in natural sciences.',
+      'DST scholarship supporting top 1% Class 12 board students pursuing B.Sc/Integrated M.Sc in natural sciences. Shown to track closed/expired cycles accurately.',
+      '[{"id":"c1","label":"Indian Nationality","field":"nationality","op":"eq","value":"Indian","weight":25,"required":true},{"id":"c2","label":"Natural Sciences Course (B.Sc / M.Sc)","field":"course","op":"in","value":["B.Sc","M.Sc"],"weight":45,"required":true},{"id":"c3","label":"Class 12 Marks >= 90%","field":"marks_12th","op":"gte","value":90,"weight":30,"required":true}]'::jsonb,
+      '["12th Marksheet","Bonafide Certificate","Bank Passbook"]'::jsonb,
+      false
+    );
+  end if;
+end $$;

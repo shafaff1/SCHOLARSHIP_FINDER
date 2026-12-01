@@ -44,12 +44,26 @@ export function registerUnauthorizedHandler(cb: (() => void) | null) {
   unauthorizedHandler = cb;
 }
 
-function shortId(prefix: string): string {
-  const raw =
-    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-      ? crypto.randomUUID().replace(/-/g, '')
-      : `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
-  return `${prefix}-${raw.slice(0, 10)}`;
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function isUuid(value: string): boolean {
+  return UUID_REGEX.test(value.trim());
+}
+
+function generateUuid(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  const bytes = new Uint8Array(16);
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < 16; i += 1) bytes[i] = Math.floor(Math.random() * 256);
+  }
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
 function parseJsonArray<T>(val: unknown): T[] {
@@ -104,6 +118,13 @@ function toApiError(error: unknown, fallback = 'Database request failed.'): ApiE
     return new ApiError(
       `Supabase table missing (${msg}). Execute supabase/schema.sql in Supabase SQL Editor to initialize tables.`,
       404,
+      code
+    );
+  }
+  if (code === '22P02' || /invalid input syntax for type uuid/i.test(msg)) {
+    return new ApiError(
+      'Invalid identifier format (UUID expected). Refresh the page and select a valid scholarship.',
+      400,
       code
     );
   }
@@ -327,11 +348,27 @@ export async function ensureUserProfile(authUser: SupabaseUser): Promise<Student
 
   const { data: created, error: insertErr } = await client
     .from('profiles')
-    .upsert(seedPayload, { onConflict: 'id' })
+    .insert(seedPayload)
     .select('*')
     .single();
 
-  if (insertErr) throw toApiError(insertErr, 'Unable to create student profile.');
+  if (insertErr) {
+    if ((insertErr as { code?: string }).code === '23505') {
+      const { data: raced } = await client
+        .from('profiles')
+        .select('*')
+        .eq('id', authUser.id)
+        .maybeSingle();
+      if (raced) {
+        return normalizeProfileRow(raced as Record<string, unknown>, {
+          id: authUser.id,
+          email: authUser.email,
+          full_name: fallbackName,
+        });
+      }
+    }
+    throw toApiError(insertErr, 'Unable to create student profile.');
+  }
 
   return normalizeProfileRow(created as Record<string, unknown>, {
     id: authUser.id,
@@ -368,7 +405,7 @@ async function insertAgentLogSafe(
 ): Promise<AgentLog | null> {
   const client = getSupabaseClient();
   const rowPayload = {
-    id: shortId('log'),
+    id: generateUuid(),
     user_id: userId,
     action_type: entry.action_type,
     action_title: entry.action_title,
@@ -731,12 +768,13 @@ export const api = {
   toggleSaveScholarship: async (id: string): Promise<{ id: string; saved: boolean }> => {
     const authUser = await requireSessionUser();
     const client = getSupabaseClient();
+    if (!isUuid(id)) throw new ApiError('Scholarship not found.', 404);
 
     const [schRes, existingRes] = await Promise.all([
       client.from('scholarships').select('id,name').eq('id', id).maybeSingle(),
       client
         .from('saved_scholarships')
-        .select('scholarship_id')
+        .select('id')
         .eq('user_id', authUser.id)
         .eq('scholarship_id', id)
         .maybeSingle(),
@@ -758,7 +796,7 @@ export const api = {
     } else {
       const { error: insErr } = await client
         .from('saved_scholarships')
-        .insert({ user_id: authUser.id, scholarship_id: id });
+        .insert({ id: generateUuid(), user_id: authUser.id, scholarship_id: id });
       if (insErr) throw toApiError(insErr, 'Unable to save scholarship.');
       newSaved = true;
     }
@@ -779,6 +817,7 @@ export const api = {
   getEligibility: async (id: string): Promise<EligibilityDetailResponse> => {
     const authUser = await requireSessionUser();
     const client = getSupabaseClient();
+    if (!isUuid(id)) throw new ApiError('Scholarship not found.', 404);
 
     const [schRes, profile, savedRes, appRes, docs] = await Promise.all([
       client.from('scholarships').select('*').eq('id', id).maybeSingle(),
@@ -1138,7 +1177,7 @@ export const api = {
     }
 
     const row = {
-      id: shortId('doc'),
+      id: generateUuid(),
       user_id: authUser.id,
       title,
       category,
@@ -1169,6 +1208,7 @@ export const api = {
   updateVaultDoc: async (id: string, data: Partial<VaultDocument>): Promise<VaultDocument> => {
     const authUser = await requireSessionUser();
     const client = getSupabaseClient();
+    if (!isUuid(id)) throw new ApiError('Document not found.', 404);
 
     const { data: cur, error: selErr } = await client
       .from('documents')
@@ -1214,6 +1254,7 @@ export const api = {
   deleteVaultDoc: async (id: string): Promise<{ deleted: string }> => {
     const authUser = await requireSessionUser();
     const client = getSupabaseClient();
+    if (!isUuid(id)) throw new ApiError('Document not found.', 404);
 
     const { data: cur, error: selErr } = await client
       .from('documents')
@@ -1313,6 +1354,7 @@ export const api = {
   ): Promise<{ id: string; status: string; progress: number }> => {
     const authUser = await requireSessionUser();
     const client = getSupabaseClient();
+    if (!isUuid(scholarship_id)) throw new ApiError('Scholarship not found.', 404);
 
     const [schRes, existingRes, docs] = await Promise.all([
       client.from('scholarships').select('*').eq('id', scholarship_id).maybeSingle(),
@@ -1362,7 +1404,7 @@ export const api = {
       },
     ];
 
-    const appId = shortId('app');
+    const appId = generateUuid();
     const { error: insErr } = await client.from('applications').insert({
       id: appId,
       user_id: authUser.id,
@@ -1411,6 +1453,7 @@ export const api = {
   }> => {
     const authUser = await requireSessionUser();
     const client = getSupabaseClient();
+    if (!isUuid(id)) throw new ApiError('Application not found.', 404);
 
     const { data: curRaw, error: selErr } = await client
       .from('applications')
@@ -1505,6 +1548,7 @@ export const api = {
   deleteApplication: async (id: string): Promise<{ deleted: string }> => {
     const authUser = await requireSessionUser();
     const client = getSupabaseClient();
+    if (!isUuid(id)) throw new ApiError('Application not found.', 404);
 
     const { data: cur, error: selErr } = await client
       .from('applications')
@@ -1669,7 +1713,7 @@ export const api = {
           evalRes.days_until_deadline <= config.deadline_alert_days
         ) {
           const { error: taskErr } = await client.from('agent_tasks').insert({
-            id: shortId('task'),
+            id: generateUuid(),
             user_id: authUser.id,
             title: `Prepare Checklist for ${sch.name}`,
             description: `Status: ${evalRes.eligibility_status} (${evalRes.match_percentage}% fit) with ${evalRes.days_until_deadline} days left before ${sch.deadline}. Approve to prepare manual filing checklist for ${sch.portal_name}.`,
@@ -1744,6 +1788,7 @@ export const api = {
   approveTask: async (id: string): Promise<{ id: string; status: string }> => {
     const authUser = await requireSessionUser();
     const client = getSupabaseClient();
+    if (!isUuid(id)) throw new ApiError('Task not found.', 404);
 
     const { data: taskRaw, error: selErr } = await client
       .from('agent_tasks')
@@ -1765,10 +1810,18 @@ export const api = {
       } catch (err) {
         if (!(err instanceof ApiError && err.status === 409)) throw err;
       }
-    } else if (action === 'save_scholarship' && schId) {
-      await client
+    } else if (action === 'save_scholarship' && schId && isUuid(schId)) {
+      const { data: existingSaved } = await client
         .from('saved_scholarships')
-        .upsert({ user_id: authUser.id, scholarship_id: schId }, { onConflict: 'user_id,scholarship_id' });
+        .select('id')
+        .eq('user_id', authUser.id)
+        .eq('scholarship_id', schId)
+        .maybeSingle();
+      if (!existingSaved) {
+        await client
+          .from('saved_scholarships')
+          .insert({ id: generateUuid(), user_id: authUser.id, scholarship_id: schId });
+      }
     }
 
     const now = new Date().toISOString();
@@ -1794,6 +1847,7 @@ export const api = {
   dismissTask: async (id: string): Promise<{ id: string; status: string }> => {
     const authUser = await requireSessionUser();
     const client = getSupabaseClient();
+    if (!isUuid(id)) throw new ApiError('Task not found.', 404);
 
     const { data: taskRaw, error: selErr } = await client
       .from('agent_tasks')
