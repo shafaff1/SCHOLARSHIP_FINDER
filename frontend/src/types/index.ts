@@ -148,6 +148,7 @@ export interface VaultDocument {
   file_name: string;
   file_size: number;
   mime_type: string;
+  storage_path?: string;
   content_preview: string;
   verification_state: 'Verified' | 'Pending Review' | 'Needs Update';
   expiry_date: string;

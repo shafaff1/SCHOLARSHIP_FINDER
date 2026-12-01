@@ -295,21 +295,24 @@ create policy "Users can delete own applications"
   using (auth.uid() = user_id);
 
 
--- 5. DOCUMENTS VAULT TABLE (Private student certificate metadata & verification status)
+-- 5. DOCUMENTS VAULT TABLE & PRIVATE STORAGE (See supabase/document_vault_security.sql for full migration)
 create table if not exists public.documents (
   id uuid primary key default gen_random_uuid(),
   user_id uuid not null references auth.users(id) on delete cascade,
   title text not null,
   category text not null,
-  file_name text not null default 'document.txt',
+  file_name text not null default 'document.pdf',
   file_size integer not null default 0,
-  mime_type text not null default 'text/plain',
+  mime_type text not null default 'application/pdf',
+  storage_path text not null default '',
   content_preview text not null default '',
   verification_state text not null default 'Pending Review',
   expiry_date text not null default '',
   uploaded_at timestamptz not null default now(),
   notes text not null default ''
 );
+
+alter table public.documents add column if not exists storage_path text not null default '';
 
 alter table public.documents enable row level security;
 revoke all on public.documents from anon;

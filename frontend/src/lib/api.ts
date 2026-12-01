@@ -22,7 +22,14 @@ import {
   type RawScholarshipRecord,
   type ScholarshipCriterionRule,
 } from './eligibilityEngine';
-import { formatSupabaseAuthError, getSupabaseClient } from './supabase';
+import { getSupabaseClient } from './supabase';
+import {
+  buildVaultStoragePath,
+  isValidOwnedStoragePath,
+  SIGNED_URL_TTL_SECONDS,
+  VAULT_STORAGE_BUCKET,
+  validateVaultUploadFile,
+} from './vaultSecurity';
 
 export class ApiError extends Error {
   status: number;
@@ -98,6 +105,13 @@ function isMissingTableError(error: unknown): boolean {
   return e.code === 'PGRST205' || /could not find the table/i.test(e.message || '');
 }
 
+function sanitizeMetadataText(value: unknown, maxLen: number): string {
+  return String(value ?? '')
+    .replace(/[\u0000-\u001f\u007f]/g, ' ')
+    .trim()
+    .slice(0, maxLen);
+}
+
 function toApiError(error: unknown, fallback = 'Database request failed.'): ApiError {
   if (error instanceof ApiError) return error;
   const errObj =
@@ -105,25 +119,34 @@ function toApiError(error: unknown, fallback = 'Database request failed.'): ApiE
       ? (error as { code?: string; status?: number; message?: string; hint?: string })
       : null;
   const code = errObj?.code;
+  const status = errObj?.status;
   const msg = errObj?.message || (error instanceof Error ? error.message : '');
 
+  if (
+    status === 401 ||
+    code === 'PGRST301' ||
+    /jwt expired|invalid jwt|session.*not.*found|auth session missing/i.test(msg)
+  ) {
+    unauthorizedHandler?.();
+    return new ApiError('Your session has expired. Please sign in again.', 401, 'UNAUTHORIZED');
+  }
   if (code === '42501' || /permission denied|row-level security/i.test(msg)) {
     return new ApiError(
-      'Database permission denied (RLS). Execute supabase/schema.sql in Supabase SQL Editor to configure row-level security policies.',
+      'Database permission denied (RLS). Execute supabase/schema.sql and supabase/document_vault_security.sql in Supabase SQL Editor.',
       403,
       code
     );
   }
   if (code === 'PGRST205' || /could not find the table/i.test(msg)) {
     return new ApiError(
-      `Supabase table missing (${msg}). Execute supabase/schema.sql in Supabase SQL Editor to initialize tables.`,
+      'Required Supabase tables are not initialized. Execute supabase/schema.sql in Supabase SQL Editor.',
       404,
       code
     );
   }
   if (code === '22P02' || /invalid input syntax for type uuid/i.test(msg)) {
     return new ApiError(
-      'Invalid identifier format (UUID expected). Refresh the page and select a valid scholarship.',
+      'Invalid identifier format (UUID expected). Refresh the page and select a valid record.',
       400,
       code
     );
@@ -134,6 +157,9 @@ function toApiError(error: unknown, fallback = 'Database request failed.'): ApiE
   if (code === '23503') {
     return new ApiError('Referenced record does not exist in Supabase.', 400, code);
   }
+  if (code === '23514' || code === '22001' || code === 'P0001') {
+    return new ApiError(fallback, 400, code);
+  }
   if (/failed to fetch|networkerror|load failed/i.test(msg)) {
     return new ApiError(
       'Unable to reach Supabase right now. Check your internet connection and Supabase configuration.',
@@ -141,7 +167,7 @@ function toApiError(error: unknown, fallback = 'Database request failed.'): ApiE
       'NETWORK_ERROR'
     );
   }
-  return new ApiError(formatSupabaseAuthError(error, fallback), errObj?.status || 500, code);
+  return new ApiError(fallback, status || 500, code);
 }
 
 function normalizeScholarshipRow(row: Record<string, unknown>): RawScholarshipRecord {
@@ -229,9 +255,10 @@ function normalizeDocumentRow(row: Record<string, unknown>): VaultDocument {
     id: String(row.id),
     title: String(row.title ?? ''),
     category: String(row.category ?? ''),
-    file_name: String(row.file_name ?? 'document.txt'),
+    file_name: String(row.file_name ?? 'document.pdf'),
     file_size: Number(row.file_size ?? 0),
-    mime_type: String(row.mime_type ?? 'text/plain'),
+    mime_type: String(row.mime_type ?? 'application/pdf'),
+    storage_path: String(row.storage_path ?? ''),
     content_preview: String(row.content_preview ?? ''),
     verification_state,
     expiry_date: String(row.expiry_date ?? ''),
@@ -299,14 +326,34 @@ function normalizeLogRow(row: Record<string, unknown>): AgentLog {
   };
 }
 
-async function requireSessionUser(): Promise<SupabaseUser> {
+async function requireSessionUser(options?: { verifyServer?: boolean }): Promise<SupabaseUser> {
   const client = getSupabaseClient();
   const { data, error } = await client.auth.getSession();
-  if (error || !data.session?.user) {
+  const session = data.session;
+  if (error || !session?.user) {
     unauthorizedHandler?.();
     throw new ApiError('Authentication required. Please sign in to continue.', 401, 'UNAUTHORIZED');
   }
-  return data.session.user;
+
+  if (typeof session.expires_at === 'number' && session.expires_at * 1000 <= Date.now()) {
+    unauthorizedHandler?.();
+    throw new ApiError('Your session has expired. Please sign in again.', 401, 'SESSION_EXPIRED');
+  }
+
+  if (options?.verifyServer && typeof client.auth.getUser === 'function') {
+    const { data: userData, error: userErr } = await client.auth.getUser();
+    if (userErr || !userData?.user || userData.user.id !== session.user.id) {
+      unauthorizedHandler?.();
+      throw new ApiError(
+        'Your session is no longer valid. Please sign in again.',
+        401,
+        'UNAUTHORIZED'
+      );
+    }
+    return userData.user;
+  }
+
+  return session.user;
 }
 
 export async function ensureUserProfile(authUser: SupabaseUser): Promise<StudentProfile> {
@@ -1081,7 +1128,7 @@ export const api = {
   },
 
   getVault: async (): Promise<{ documents: VaultDocument[]; missing: MissingDocumentRef[] }> => {
-    const authUser = await requireSessionUser();
+    const authUser = await requireSessionUser({ verifyServer: true });
     const client = getSupabaseClient();
 
     const [docsRes, savedRes, appsRes, schRes] = await Promise.all([
@@ -1136,68 +1183,121 @@ export const api = {
   },
 
   uploadVaultDoc: async (formData: FormData): Promise<VaultDocument> => {
-    const authUser = await requireSessionUser();
+    const authUser = await requireSessionUser({ verifyServer: true });
     const client = getSupabaseClient();
 
-    let title = String(formData.get('title') ?? '').trim();
-    const category = String(formData.get('category') ?? 'Bonafide Certificate').trim();
-    const expiry_date = String(formData.get('expiry_date') ?? '').trim();
-    const notes = String(formData.get('notes') ?? '').trim();
+    let title = sanitizeMetadataText(formData.get('title'), 140);
+    const category =
+      sanitizeMetadataText(formData.get('category'), 80) || 'Bonafide Certificate';
+    const rawExpiry = sanitizeMetadataText(formData.get('expiry_date'), 32);
+    const expiry_date = /^\d{4}-\d{2}-\d{2}$/.test(rawExpiry) ? rawExpiry : '';
+    const notes = sanitizeMetadataText(formData.get('notes'), 300);
     const fileEntry = formData.get('file');
     const file = fileEntry instanceof File ? fileEntry : null;
 
-    let file_name = 'document.txt';
-    let file_size = 0;
-    let mime_type = 'text/plain';
-    let content_preview = String(formData.get('content_preview') ?? '').trim();
-
-    if (file) {
-      file_name = file.name || 'uploaded_document';
-      file_size = file.size;
-      mime_type = file.type || 'application/octet-stream';
-      const lowerName = file_name.toLowerCase();
-      if (
-        (mime_type.startsWith('text/') ||
-          lowerName.endsWith('.txt') ||
-          lowerName.endsWith('.md') ||
-          lowerName.endsWith('.csv') ||
-          lowerName.endsWith('.json')) &&
-        file_size <= 256 * 1024
-      ) {
-        content_preview = (await file.text()).slice(0, 2400);
-      } else {
-        content_preview = `Private Indian scholarship credential indexed (${file_name}, ${formatBytes(file_size)}).\nCategory: ${category}\nKeep the verified file ready on your device for manual upload on the official scholarship portal.`;
-      }
-    } else if (content_preview) {
-      file_size = new Blob([content_preview]).size;
+    const validation = await validateVaultUploadFile(file);
+    if (!validation.ok) {
+      throw new ApiError(validation.error, 400, 'INVALID_UPLOAD');
     }
 
     if (!title) {
-      title = file_name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').trim() || 'Indian Certificate';
+      title =
+        validation.displayFileName
+          .replace(/\.[^.]+$/, '')
+          .replace(/[_-]+/g, ' ')
+          .trim() || 'Indian Certificate';
     }
 
+    // Prevent exact duplicate upload under the same category
+    const { data: dupRows, error: dupErr } = await client
+      .from('documents')
+      .select('id,file_name,file_size')
+      .eq('user_id', authUser.id)
+      .eq('category', category);
+
+    if (dupErr) throw toApiError(dupErr, 'Unable to check existing vault credentials.');
+    const duplicate = (dupRows ?? []).some((d) => {
+      const existing = d as { file_name?: string; file_size?: number };
+      return (
+        String(existing.file_name ?? '').toLowerCase() === validation.displayFileName.toLowerCase() &&
+        Number(existing.file_size ?? 0) === file!.size
+      );
+    });
+    if (duplicate) {
+      throw new ApiError(
+        `This certificate (${validation.displayFileName}) is already uploaded under "${category}". Remove the existing entry first or upload a different scan.`,
+        409,
+        'DUPLICATE_DOCUMENT'
+      );
+    }
+
+    const docId = generateUuid();
+    const storagePath = buildVaultStoragePath(authUser.id, docId, validation.safeFileName);
+
+    const { error: uploadErr } = await client.storage
+      .from(VAULT_STORAGE_BUCKET)
+      .upload(storagePath, file!, {
+        contentType: validation.mimeType,
+        cacheControl: '0',
+        upsert: false,
+      });
+
+    if (uploadErr) {
+      const msg = uploadErr.message || '';
+      if (/bucket not found/i.test(msg)) {
+        throw new ApiError(
+          `Private Storage bucket '${VAULT_STORAGE_BUCKET}' is missing. Execute supabase/document_vault_security.sql in Supabase SQL Editor first.`,
+          404,
+          'BUCKET_NOT_FOUND'
+        );
+      }
+      if (/row-level security|permission denied|unauthorized/i.test(msg)) {
+        throw new ApiError(
+          'Storage upload denied by security policy. Execute supabase/document_vault_security.sql in Supabase SQL Editor.',
+          403,
+          'STORAGE_FORBIDDEN'
+        );
+      }
+      if (/maximum allowed size|payload too large|entity too large/i.test(msg)) {
+        throw new ApiError('File exceeds the 5 MB private vault upload limit.', 413, 'FILE_TOO_LARGE');
+      }
+      if (/mime/i.test(msg)) {
+        throw new ApiError('Unsupported file MIME type. Only PDF, JPG, and PNG are allowed.', 400);
+      }
+      throw new ApiError('Unable to upload file to private vault storage.', 500, 'STORAGE_UPLOAD_ERROR');
+    }
+
+    const safePreviewNote = `Stored in private Supabase bucket (${validation.extension.toUpperCase()}, ${formatBytes(
+      file!.size
+    )}). Generate a 60-second temporary link to view.`;
+
     const row = {
-      id: generateUuid(),
+      id: docId,
       user_id: authUser.id,
-      title,
+      title: title.slice(0, 140),
       category,
-      file_name,
-      file_size,
-      mime_type,
-      content_preview,
+      file_name: validation.displayFileName,
+      file_size: file!.size,
+      mime_type: validation.mimeType,
+      storage_path: storagePath,
+      content_preview: safePreviewNote,
       verification_state: 'Pending Review',
       expiry_date,
       uploaded_at: new Date().toISOString(),
-      notes: notes || 'Stored privately in ScholarFind Vault.',
+      notes: notes.slice(0, 300) || 'Private student credential.',
     };
 
     const { data, error } = await client.from('documents').insert(row).select('*').single();
-    if (error) throw toApiError(error, 'Unable to store certificate metadata.');
+    if (error) {
+      // Roll back private storage object if metadata insert fails so no orphaned file remains
+      await client.storage.from(VAULT_STORAGE_BUCKET).remove([storagePath]).catch(() => {});
+      throw toApiError(error, 'Unable to save certificate metadata.');
+    }
 
     await insertAgentLogSafe(authUser.id, {
       action_type: 'Documents Analyzed',
-      action_title: `Indexed private Indian vault credential: ${title}`,
-      detail: `Classified under '${category}' (${file_name}); available for scheme-specific checklists.`,
+      action_title: 'Stored credential in private Document Vault',
+      detail: `Private storage upload recorded under category '${category}'.`,
       execution_status: 'Completed',
       scholarship_name: 'Document Vault',
     });
@@ -1205,8 +1305,76 @@ export const api = {
     return normalizeDocumentRow(data as Record<string, unknown>);
   },
 
+  getVaultDocumentAccessUrl: async (
+    docId: string,
+    options?: { download?: boolean }
+  ): Promise<{ url: string; expiresAt: number; mimeType: string; fileName: string }> => {
+    const authUser = await requireSessionUser({ verifyServer: true });
+    const client = getSupabaseClient();
+    if (!isUuid(docId)) throw new ApiError('Document not found.', 404);
+
+    const { data: docRaw, error: selErr } = await client
+      .from('documents')
+      .select('id,user_id,file_name,mime_type,storage_path')
+      .eq('id', docId)
+      .eq('user_id', authUser.id)
+      .maybeSingle();
+
+    if (selErr) throw toApiError(selErr, 'Unable to authorize document access.');
+    if (!docRaw) throw new ApiError('Document not found.', 404);
+
+    const row = docRaw as {
+      id: string;
+      user_id: string;
+      file_name?: string;
+      mime_type?: string;
+      storage_path?: string;
+    };
+
+    const storagePath = String(row.storage_path ?? '').trim();
+    if (!storagePath) {
+      throw new ApiError(
+        'This entry has no private Storage file attached (legacy record). Re-upload the PDF, JPG, or PNG file to preview securely.',
+        404,
+        'NO_STORAGE_OBJECT'
+      );
+    }
+
+    if (!isValidOwnedStoragePath(storagePath, authUser.id)) {
+      throw new ApiError('Access denied: invalid document ownership path.', 403, 'INVALID_PATH');
+    }
+
+    const fileName = String(row.file_name || 'certificate');
+    const { data: signed, error: signErr } = await client.storage
+      .from(VAULT_STORAGE_BUCKET)
+      .createSignedUrl(
+        storagePath,
+        SIGNED_URL_TTL_SECONDS,
+        options?.download ? { download: fileName } : undefined
+      );
+
+    if (signErr || !signed?.signedUrl) {
+      const msg = signErr?.message || '';
+      if (/bucket not found|object not found/i.test(msg)) {
+        throw new ApiError(
+          'Private file could not be found in Storage. Ensure supabase/document_vault_security.sql was executed or re-upload the document.',
+          404,
+          'STORAGE_OBJECT_MISSING'
+        );
+      }
+      throw new ApiError('Could not generate a temporary secure viewing link.', 403, 'SIGNED_URL_ERROR');
+    }
+
+    return {
+      url: signed.signedUrl,
+      expiresAt: Date.now() + SIGNED_URL_TTL_SECONDS * 1000,
+      mimeType: String(row.mime_type || 'application/pdf'),
+      fileName,
+    };
+  },
+
   updateVaultDoc: async (id: string, data: Partial<VaultDocument>): Promise<VaultDocument> => {
-    const authUser = await requireSessionUser();
+    const authUser = await requireSessionUser({ verifyServer: true });
     const client = getSupabaseClient();
     if (!isUuid(id)) throw new ApiError('Document not found.', 404);
 
@@ -1221,17 +1389,29 @@ export const api = {
     if (!cur) throw new ApiError('Document not found.', 404);
 
     const curDoc = normalizeDocumentRow(cur as Record<string, unknown>);
-    const nextState = data.verification_state ?? curDoc.verification_state;
-    const nextTitle = data.title ?? curDoc.title;
+    const candidateState = data.verification_state ?? curDoc.verification_state;
+    if (
+      candidateState !== 'Verified' &&
+      candidateState !== 'Pending Review' &&
+      candidateState !== 'Needs Update'
+    ) {
+      throw new ApiError('Invalid document verification status.', 400, 'INVALID_STATUS');
+    }
+    const nextState = candidateState;
+    const nextTitle = sanitizeMetadataText(data.title ?? curDoc.title, 140) || curDoc.title;
+    const nextCategory = sanitizeMetadataText(data.category ?? curDoc.category, 80) || curDoc.category;
+    const rawExpiry = sanitizeMetadataText(data.expiry_date ?? curDoc.expiry_date, 32);
+    const nextExpiry = /^\d{4}-\d{2}-\d{2}$/.test(rawExpiry) ? rawExpiry : '';
+    const nextNotes = sanitizeMetadataText(data.notes ?? curDoc.notes, 300);
 
     const { data: updated, error: updErr } = await client
       .from('documents')
       .update({
         title: nextTitle,
-        category: data.category ?? curDoc.category,
+        category: nextCategory,
         verification_state: nextState,
-        expiry_date: data.expiry_date ?? curDoc.expiry_date,
-        notes: data.notes ?? curDoc.notes,
+        expiry_date: nextExpiry,
+        notes: nextNotes,
       })
       .eq('id', id)
       .eq('user_id', authUser.id)
@@ -1243,7 +1423,7 @@ export const api = {
     await insertAgentLogSafe(authUser.id, {
       action_type: 'Documents Analyzed',
       action_title: `Updated credential status to ${nextState}`,
-      detail: `'${nextTitle}' marked ${nextState}.`,
+      detail: `Credential under '${nextCategory}' marked ${nextState}.`,
       execution_status: 'Completed',
       scholarship_name: 'Document Vault',
     });
@@ -1252,13 +1432,13 @@ export const api = {
   },
 
   deleteVaultDoc: async (id: string): Promise<{ deleted: string }> => {
-    const authUser = await requireSessionUser();
+    const authUser = await requireSessionUser({ verifyServer: true });
     const client = getSupabaseClient();
     if (!isUuid(id)) throw new ApiError('Document not found.', 404);
 
     const { data: cur, error: selErr } = await client
       .from('documents')
-      .select('id,title,file_name')
+      .select('id,category,storage_path')
       .eq('id', id)
       .eq('user_id', authUser.id)
       .maybeSingle();
@@ -1266,18 +1446,36 @@ export const api = {
     if (selErr) throw toApiError(selErr, 'Unable to locate certificate.');
     if (!cur) throw new ApiError('Document not found.', 404);
 
+    const docMeta = cur as { category?: string; storage_path?: string };
+    const storagePath = String(docMeta.storage_path ?? '').trim();
+
+    if (storagePath) {
+      if (!isValidOwnedStoragePath(storagePath, authUser.id)) {
+        throw new ApiError('Refused delete due to invalid document ownership path.', 403, 'INVALID_PATH');
+      }
+      const { error: remErr } = await client.storage
+        .from(VAULT_STORAGE_BUCKET)
+        .remove([storagePath]);
+      if (remErr) {
+        throw new ApiError(
+          'Could not delete the stored file from private storage. Record kept to avoid orphaned files.',
+          500,
+          'STORAGE_DELETE_FAILED'
+        );
+      }
+    }
+
     const { error: delErr } = await client
       .from('documents')
       .delete()
       .eq('id', id)
       .eq('user_id', authUser.id);
-    if (delErr) throw toApiError(delErr, 'Unable to remove certificate.');
+    if (delErr) throw toApiError(delErr, 'Unable to remove certificate record.');
 
-    const docMeta = cur as { title?: string; file_name?: string };
     await insertAgentLogSafe(authUser.id, {
       action_type: 'Documents Analyzed',
-      action_title: `Removed document from private vault: ${docMeta.title || id}`,
-      detail: `Deleted ${docMeta.file_name || 'document'}.`,
+      action_title: 'Removed document from private Document Vault',
+      detail: `Removed '${docMeta.category || 'Document'}' record and private storage object.`,
       execution_status: 'Completed',
       scholarship_name: 'Document Vault',
     });
