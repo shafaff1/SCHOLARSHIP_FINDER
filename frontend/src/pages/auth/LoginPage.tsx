@@ -1,21 +1,30 @@
 import React, { useEffect, useState } from 'react';
-import { AlertCircle, ArrowRight, CheckCircle2, Mail } from 'lucide-react';
+import { AlertCircle, ArrowRight, CheckCircle2, Loader2, Mail } from 'lucide-react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { AuthLayout } from '../../components/auth/AuthLayout';
+import { AuthDivider, GoogleAuthButton } from '../../components/auth/GoogleAuthButton';
 import { PasswordField } from '../../components/auth/PasswordField';
 import { Button, Input, useToast } from '../../components/ui';
 import { useAuth } from '../../context/AuthContext';
 import { ensureUserProfile } from '../../lib/api';
 import {
+  extractOAuthCallbackResult,
   formatSupabaseAuthError,
   getSupabaseClient,
   getSupabaseOnboardingStatus,
   mapSupabaseUserToAuthUser,
+  signInWithGoogleOAuth,
 } from '../../lib/supabase';
 
 export function LoginPage() {
-  const { user, onboardingCompleted, setAuthenticatedState, sessionExpiredNotice, clearSessionNotice } =
-    useAuth();
+  const {
+    user,
+    loading: authLoading,
+    onboardingCompleted,
+    setAuthenticatedState,
+    sessionExpiredNotice,
+    clearSessionNotice,
+  } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
   const { notify } = useToast();
@@ -29,19 +38,63 @@ export function LoginPage() {
       ? `${fromLocation.pathname}${fromLocation.search || ''}`
       : '/dashboard';
 
+  const oauthCallback = extractOAuthCallbackResult(
+    location.search,
+    typeof window !== 'undefined' ? window.location.hash : ''
+  );
+
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [googleSubmitting, setGoogleSubmitting] = useState(false);
   const [error, setError] = useState('');
   const [unverifiedEmail, setUnverifiedEmail] = useState('');
   const [resending, setResending] = useState(false);
   const [resendMessage, setResendMessage] = useState('');
 
   useEffect(() => {
-    if (user) {
-      navigate(onboardingCompleted ? targetPath : '/profile?onboarding=1', { replace: true });
+    if (oauthCallback.errorMessage) {
+      setError(oauthCallback.errorMessage);
+      window.history.replaceState(window.history.state, '', location.pathname);
+      return;
     }
-  }, [user, onboardingCompleted, targetPath, navigate]);
+
+    if (user) {
+      if (oauthCallback.hasCallbackTokens) {
+        window.history.replaceState(window.history.state, '', location.pathname);
+      }
+      navigate(onboardingCompleted ? targetPath : '/profile?onboarding=1', { replace: true });
+      return;
+    }
+
+    if (oauthCallback.hasCallbackTokens && !authLoading) {
+      setError('Google sign-in could not establish an authenticated session. Please try again.');
+      window.history.replaceState(window.history.state, '', location.pathname);
+    }
+  }, [
+    user,
+    authLoading,
+    onboardingCompleted,
+    targetPath,
+    navigate,
+    location.pathname,
+    oauthCallback.errorMessage,
+    oauthCallback.hasCallbackTokens,
+  ]);
+
+  const handleGoogleSignIn = async () => {
+    setError('');
+    setUnverifiedEmail('');
+    setResendMessage('');
+    clearSessionNotice();
+    setGoogleSubmitting(true);
+    try {
+      await signInWithGoogleOAuth('/login');
+    } catch (err) {
+      setError(formatSupabaseAuthError(err, 'Unable to start Google sign-in right now.'));
+      setGoogleSubmitting(false);
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -138,11 +191,18 @@ export function LoginPage() {
         </span>
       }
     >
-      <form onSubmit={handleSubmit} className="space-y-4">
+      <div className="space-y-4">
         {sessionExpiredNotice && (
           <div className="rounded-lg bg-[#6A7E3F]/[0.08] border border-[#6A7E3F]/30 p-3 flex items-start gap-2.5 text-xs font-dm text-[#4C5C2D]">
             <AlertCircle className="w-4 h-4 text-[#6A7E3F] shrink-0 mt-0.5" />
             <span>Your session expired or was signed out. Sign in again to continue.</span>
+          </div>
+        )}
+
+        {oauthCallback.hasCallbackTokens && authLoading && (
+          <div className="rounded-lg bg-[#6A7E3F]/[0.08] border border-[#6A7E3F]/30 p-3 flex items-center gap-2.5 text-xs font-dm text-[#4C5C2D]">
+            <Loader2 className="w-4 h-4 animate-spin text-[#6A7E3F] shrink-0" />
+            <span>Completing Google sign-in and loading your profile...</span>
           </div>
         )}
 
@@ -178,43 +238,54 @@ export function LoginPage() {
           </div>
         )}
 
-        <Input
-          label="Email Address"
-          type="email"
-          autoComplete="email"
-          placeholder="you@college.edu.in"
-          value={email}
-          onChange={(e) => setEmail(e.target.value)}
+        <GoogleAuthButton
+          onClick={handleGoogleSignIn}
+          loading={googleSubmitting}
+          disabled={submitting || resending || (oauthCallback.hasCallbackTokens && authLoading)}
         />
 
-        <div className="space-y-1">
-          <PasswordField
-            label="Password"
-            autoComplete="current-password"
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-          />
-          <div className="flex justify-end pt-1">
-            <Link
-              to="/forgot-password"
-              className="text-xs font-dm font-medium text-[#6A7E3F] hover:text-[#4C5C2D]"
-            >
-              Forgot password?
-            </Link>
-          </div>
-        </div>
+        <AuthDivider />
 
-        <Button
-          type="submit"
-          variant="primary"
-          size="lg"
-          loading={submitting}
-          className="w-full"
-        >
-          Sign In
-          <ArrowRight className="w-4 h-4" />
-        </Button>
-      </form>
+        <form onSubmit={handleSubmit} className="space-y-4">
+          <Input
+            label="Email Address"
+            type="email"
+            autoComplete="email"
+            placeholder="you@college.edu.in"
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+          />
+
+          <div className="space-y-1">
+            <PasswordField
+              label="Password"
+              autoComplete="current-password"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+            />
+            <div className="flex justify-end pt-1">
+              <Link
+                to="/forgot-password"
+                className="text-xs font-dm font-medium text-[#6A7E3F] hover:text-[#4C5C2D]"
+              >
+                Forgot password?
+              </Link>
+            </div>
+          </div>
+
+          <Button
+            type="submit"
+            variant="primary"
+            size="lg"
+            loading={submitting}
+            disabled={googleSubmitting || (oauthCallback.hasCallbackTokens && authLoading)}
+            className="w-full"
+          >
+            Sign In
+            <ArrowRight className="w-4 h-4" />
+          </Button>
+        </form>
+      </div>
     </AuthLayout>
   );
 }

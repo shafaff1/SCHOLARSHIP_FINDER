@@ -101,12 +101,15 @@ export function getSupabaseOnboardingStatus(supabaseUser: User): boolean {
 }
 
 export function mapSupabaseUserToAuthUser(supabaseUser: User): AuthUser {
-  const fullName =
+  const rawFull =
     typeof supabaseUser.user_metadata?.full_name === 'string'
       ? supabaseUser.user_metadata.full_name.trim()
-      : typeof supabaseUser.user_metadata?.name === 'string'
+      : '';
+  const rawName =
+    typeof supabaseUser.user_metadata?.name === 'string'
       ? supabaseUser.user_metadata.name.trim()
       : '';
+  const fullName = rawFull || rawName;
   const email = supabaseUser.email ?? '';
 
   return {
@@ -188,6 +191,28 @@ export function formatSupabaseAuthError(
   if (code === 'signup_disabled' || code === 'email_provider_disabled') {
     return 'Email registration is currently disabled in Supabase Authentication settings.';
   }
+  if (
+    code === 'access_denied' ||
+    /access_denied|user denied|cancelled|canceled|did not authorize/i.test(message)
+  ) {
+    return 'Google sign-in was cancelled. No changes were made to your account.';
+  }
+  if (
+    code === 'provider_disabled' ||
+    /unsupported provider|provider is not enabled|oauth.*disabled/i.test(message)
+  ) {
+    return 'Google sign-in is not enabled yet in Supabase Authentication settings. Please sign in with email and password or enable Google in Supabase Dashboard.';
+  }
+  if (
+    code === 'bad_oauth_state' ||
+    code === 'bad_oauth_callback' ||
+    /bad_oauth|oauth_callback|unable to exchange external code/i.test(message)
+  ) {
+    return 'Could not verify the Google authentication callback. Please try again.';
+  }
+  if (/popup_closed_by_user/i.test(message)) {
+    return 'Google sign-in was closed before completion. Please try again.';
+  }
   if (code === 'otp_expired' || /expired/i.test(message)) {
     return 'This verification or reset link has expired. Please request a fresh email link.';
   }
@@ -196,4 +221,81 @@ export function formatSupabaseAuthError(
   }
 
   return message || fallback;
+}
+
+export function getOAuthRedirectUrl(path = '/login'): string {
+  const normalizedPath = path.startsWith('/') ? path : `/${path}`;
+  if (typeof window !== 'undefined' && window.location?.origin) {
+    return `${window.location.origin.replace(/\/+$/, '')}${normalizedPath}`;
+  }
+  return normalizedPath;
+}
+
+export function extractOAuthCallbackResult(
+  search: string,
+  hash: string
+): { hasCallbackTokens: boolean; errorMessage: string | null } {
+  const queryParams = new URLSearchParams(search.startsWith('?') ? search : `?${search}`);
+  const hashParams = new URLSearchParams(hash.replace(/^#/, ''));
+
+  const errorCode =
+    queryParams.get('error_code') ||
+    hashParams.get('error_code') ||
+    queryParams.get('error') ||
+    hashParams.get('error') ||
+    '';
+  const rawError =
+    queryParams.get('error_description') ||
+    hashParams.get('error_description') ||
+    queryParams.get('error') ||
+    hashParams.get('error') ||
+    '';
+
+  const hasCallbackTokens = Boolean(
+    queryParams.get('code') ||
+      hashParams.get('access_token') ||
+      hashParams.get('refresh_token')
+  );
+
+  if (rawError || errorCode) {
+    return {
+      hasCallbackTokens,
+      errorMessage: formatSupabaseAuthError(
+        {
+          code: errorCode || undefined,
+          message: rawError || errorCode,
+        },
+        'Google authentication could not be completed. Please try again.'
+      ),
+    };
+  }
+
+  return {
+    hasCallbackTokens,
+    errorMessage: null,
+  };
+}
+
+export async function signInWithGoogleOAuth(redirectPath = '/login'): Promise<void> {
+  const client = getSupabaseClient();
+  const redirectTo = getOAuthRedirectUrl(redirectPath);
+  const { data, error } = await client.auth.signInWithOAuth({
+    provider: 'google',
+    options: {
+      redirectTo,
+      queryParams: {
+        prompt: 'select_account',
+      },
+    },
+  });
+
+  if (error) {
+    throw new Error(
+      formatSupabaseAuthError(error, 'Unable to start Google sign-in right now. Please try again.')
+    );
+  }
+
+  if (!data?.url) {
+    throw new Error('Could not initialize Google sign-in redirect. Check Supabase Google OAuth configuration.');
+  }
 }

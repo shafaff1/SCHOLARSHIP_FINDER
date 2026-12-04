@@ -11,18 +11,39 @@ import {
   Scale,
   ShieldCheck,
 } from 'lucide-react';
-import { Link } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { BrandLogo } from '../components/layout/AppShell';
 import { Badge, Button, Card, StatusIndicator } from '../components/ui';
 import { useAuth } from '../context/AuthContext';
 import { api, formatShortDate } from '../lib/api';
+import { extractOAuthCallbackResult } from '../lib/supabase';
 import type { PublicOverview } from '../types';
 
 export function LandingPage() {
-  const { user, onboardingCompleted, logout } = useAuth();
+  const { user, loading: authLoading, onboardingCompleted, logout } = useAuth();
+  const location = useLocation();
+  const navigate = useNavigate();
   const [overview, setOverview] = useState<PublicOverview | null>(null);
   const [overviewLoading, setOverviewLoading] = useState(true);
   const [overviewError, setOverviewError] = useState('');
+
+  useEffect(() => {
+    const hash = typeof window !== 'undefined' ? window.location.hash : '';
+    const oauth = extractOAuthCallbackResult(location.search, hash);
+    if (!oauth.errorMessage && !oauth.hasCallbackTokens) return;
+
+    const hashType = new URLSearchParams(hash.replace(/^#/, '')).get('type');
+    const queryType = new URLSearchParams(location.search).get('type');
+    if (hashType === 'recovery' || queryType === 'recovery') return;
+
+    if (oauth.errorMessage) {
+      navigate(`/login${location.search}${hash}`, { replace: true });
+      return;
+    }
+    if (!authLoading && user) {
+      navigate(onboardingCompleted ? '/dashboard' : '/profile?onboarding=1', { replace: true });
+    }
+  }, [location.search, user, authLoading, onboardingCompleted, navigate]);
 
   useEffect(() => {
     setOverviewLoading(true);

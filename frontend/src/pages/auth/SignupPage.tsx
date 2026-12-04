@@ -1,23 +1,32 @@
 import React, { useEffect, useState } from 'react';
-import { AlertCircle, ArrowRight, Mail } from 'lucide-react';
-import { Link, useNavigate } from 'react-router-dom';
+import { AlertCircle, ArrowRight, Loader2, Mail } from 'lucide-react';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { AuthLayout } from '../../components/auth/AuthLayout';
+import { AuthDivider, GoogleAuthButton } from '../../components/auth/GoogleAuthButton';
 import { PasswordField } from '../../components/auth/PasswordField';
 import { Button, Input, Modal, useToast } from '../../components/ui';
 import { useAuth } from '../../context/AuthContext';
 import { ensureUserProfile } from '../../lib/api';
 import {
+  extractOAuthCallbackResult,
   formatSupabaseAuthError,
   getSupabaseClient,
   getSupabaseOnboardingStatus,
   mapSupabaseUserToAuthUser,
+  signInWithGoogleOAuth,
   validateStrongPassword,
 } from '../../lib/supabase';
 
 export function SignupPage() {
-  const { user, onboardingCompleted, setAuthenticatedState } = useAuth();
+  const { user, loading: authLoading, onboardingCompleted, setAuthenticatedState } = useAuth();
   const navigate = useNavigate();
+  const location = useLocation();
   const { notify } = useToast();
+
+  const oauthCallback = extractOAuthCallbackResult(
+    location.search,
+    typeof window !== 'undefined' ? window.location.hash : ''
+  );
 
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
@@ -27,6 +36,7 @@ export function SignupPage() {
   const [termsModalOpen, setTermsModalOpen] = useState(false);
 
   const [submitting, setSubmitting] = useState(false);
+  const [googleSubmitting, setGoogleSubmitting] = useState(false);
   const [resending, setResending] = useState(false);
   const [resendNotice, setResendNotice] = useState('');
   const [error, setError] = useState('');
@@ -36,10 +46,45 @@ export function SignupPage() {
   } | null>(null);
 
   useEffect(() => {
-    if (user) {
-      navigate(onboardingCompleted ? '/dashboard' : '/profile?onboarding=1', { replace: true });
+    if (oauthCallback.errorMessage) {
+      setError(oauthCallback.errorMessage);
+      window.history.replaceState(window.history.state, '', location.pathname);
+      return;
     }
-  }, [user, onboardingCompleted, navigate]);
+
+    if (user) {
+      if (oauthCallback.hasCallbackTokens) {
+        window.history.replaceState(window.history.state, '', location.pathname);
+      }
+      navigate(onboardingCompleted ? '/dashboard' : '/profile?onboarding=1', { replace: true });
+      return;
+    }
+
+    if (oauthCallback.hasCallbackTokens && !authLoading) {
+      setError('Google authentication could not establish a session. Please try again.');
+      window.history.replaceState(window.history.state, '', location.pathname);
+    }
+  }, [
+    user,
+    authLoading,
+    onboardingCompleted,
+    navigate,
+    location.pathname,
+    oauthCallback.errorMessage,
+    oauthCallback.hasCallbackTokens,
+  ]);
+
+  const handleGoogleSignup = async () => {
+    setError('');
+    setResendNotice('');
+    setGoogleSubmitting(true);
+    try {
+      await signInWithGoogleOAuth('/signup');
+    } catch (err) {
+      setError(formatSupabaseAuthError(err, 'Unable to start Google sign-up right now.'));
+      setGoogleSubmitting(false);
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -200,7 +245,14 @@ export function SignupPage() {
           </Link>
         </div>
       ) : (
-        <form onSubmit={handleSubmit} className="space-y-4">
+        <div className="space-y-4">
+          {oauthCallback.hasCallbackTokens && authLoading && (
+            <div className="rounded-lg bg-[#6A7E3F]/[0.08] border border-[#6A7E3F]/30 p-3 flex items-center gap-2.5 text-xs font-dm text-[#4C5C2D]">
+              <Loader2 className="w-4 h-4 animate-spin text-[#6A7E3F] shrink-0" />
+              <span>Completing Google sign-in and setting up your student account...</span>
+            </div>
+          )}
+
           {error && (
             <div className="rounded-lg bg-[#4C5C2D]/[0.08] border border-[#4C5C2D]/32 p-3 flex items-start gap-2 text-xs font-dm text-[#4C5C2D]">
               <AlertCircle className="w-4 h-4 text-[#4C5C2D] shrink-0 mt-0.5" />
@@ -208,74 +260,85 @@ export function SignupPage() {
             </div>
           )}
 
-          <Input
-            label="Full Name"
-            autoComplete="name"
-            placeholder="e.g. Aarav Sharma"
-            value={fullName}
-            onChange={(e) => setFullName(e.target.value)}
+          <GoogleAuthButton
+            onClick={handleGoogleSignup}
+            loading={googleSubmitting}
+            disabled={submitting || (oauthCallback.hasCallbackTokens && authLoading)}
           />
 
-          <Input
-            label="Email Address"
-            type="email"
-            autoComplete="email"
-            placeholder="you@college.edu.in"
-            value={email}
-            onChange={(e) => setEmail(e.target.value)}
-          />
+          <AuthDivider label="or sign up with email" />
 
-          <PasswordField
-            label="Password"
-            autoComplete="new-password"
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            showStrength
-          />
-
-          <PasswordField
-            label="Confirm Password"
-            autoComplete="new-password"
-            value={confirmPassword}
-            onChange={(e) => setConfirmPassword(e.target.value)}
-            error={
-              confirmPassword && confirmPassword !== password
-                ? 'Passwords do not match yet.'
-                : undefined
-            }
-          />
-
-          <label className="flex items-start gap-2.5 text-xs font-dm text-[#4C5C2D]/85 cursor-pointer pt-1">
-            <input
-              type="checkbox"
-              checked={acceptTerms}
-              onChange={(e) => setAcceptTerms(e.target.checked)}
-              className="mt-0.5 accent-[#6A7E3F]"
+          <form onSubmit={handleSubmit} className="space-y-4">
+            <Input
+              label="Full Name"
+              autoComplete="name"
+              placeholder="e.g. Aarav Sharma"
+              value={fullName}
+              onChange={(e) => setFullName(e.target.value)}
             />
-            <span>
-              I accept the{' '}
-              <button
-                type="button"
-                onClick={() => setTermsModalOpen(true)}
-                className="font-semibold text-[#6A7E3F] hover:text-[#4C5C2D] underline cursor-pointer"
-              >
-                Terms of Service & Student Privacy Policy
-              </button>
-              .
-            </span>
-          </label>
 
-          <Button
-            type="submit"
-            variant="primary"
-            size="lg"
-            loading={submitting}
-            className="w-full"
-          >
-            Create Account
-            <ArrowRight className="w-4 h-4" />
-          </Button>
-        </form>
+            <Input
+              label="Email Address"
+              type="email"
+              autoComplete="email"
+              placeholder="you@college.edu.in"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+            />
+
+            <PasswordField
+              label="Password"
+              autoComplete="new-password"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              showStrength
+            />
+
+            <PasswordField
+              label="Confirm Password"
+              autoComplete="new-password"
+              value={confirmPassword}
+              onChange={(e) => setConfirmPassword(e.target.value)}
+              error={
+                confirmPassword && confirmPassword !== password
+                  ? 'Passwords do not match yet.'
+                  : undefined
+              }
+            />
+
+            <label className="flex items-start gap-2.5 text-xs font-dm text-[#4C5C2D]/85 cursor-pointer pt-1">
+              <input
+                type="checkbox"
+                checked={acceptTerms}
+                onChange={(e) => setAcceptTerms(e.target.checked)}
+                className="mt-0.5 accent-[#6A7E3F]"
+              />
+              <span>
+                I accept the{' '}
+                <button
+                  type="button"
+                  onClick={() => setTermsModalOpen(true)}
+                  className="font-semibold text-[#6A7E3F] hover:text-[#4C5C2D] underline cursor-pointer"
+                >
+                  Terms of Service & Student Privacy Policy
+                </button>
+                .
+              </span>
+            </label>
+
+            <Button
+              type="submit"
+              variant="primary"
+              size="lg"
+              loading={submitting}
+              disabled={googleSubmitting || (oauthCallback.hasCallbackTokens && authLoading)}
+              className="w-full"
+            >
+              Create Account
+              <ArrowRight className="w-4 h-4" />
+            </Button>
+          </form>
+        </div>
       )}
 
       <Modal

@@ -101,7 +101,12 @@ begin
   insert into public.profiles (id, full_name, email, nationality, onboarding_completed, updated_at)
   values (
     new.id,
-    coalesce(nullif(trim(new.raw_user_meta_data ->> 'full_name'), ''), split_part(coalesce(new.email, ''), '@', 1), 'Student'),
+    coalesce(
+      nullif(trim(new.raw_user_meta_data ->> 'full_name'), ''),
+      nullif(trim(new.raw_user_meta_data ->> 'name'), ''),
+      split_part(coalesce(new.email, ''), '@', 1),
+      'Student'
+    ),
     coalesce(new.email, ''),
     'Indian',
     false,
@@ -121,7 +126,12 @@ create trigger on_auth_user_created
 insert into public.profiles (id, full_name, email, nationality, onboarding_completed, updated_at)
 select
   u.id,
-  coalesce(nullif(trim(u.raw_user_meta_data ->> 'full_name'), ''), split_part(coalesce(u.email, ''), '@', 1), 'Student'),
+  coalesce(
+    nullif(trim(u.raw_user_meta_data ->> 'full_name'), ''),
+    nullif(trim(u.raw_user_meta_data ->> 'name'), ''),
+    split_part(coalesce(u.email, ''), '@', 1),
+    'Student'
+  ),
   coalesce(u.email, ''),
   'Indian',
   false,

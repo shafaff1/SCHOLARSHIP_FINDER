@@ -358,12 +358,15 @@ async function requireSessionUser(options?: { verifyServer?: boolean }): Promise
 
 export async function ensureUserProfile(authUser: SupabaseUser): Promise<StudentProfile> {
   const client = getSupabaseClient();
-  const metadataName =
+  const rawFull =
     typeof authUser.user_metadata?.full_name === 'string'
       ? authUser.user_metadata.full_name.trim()
-      : typeof authUser.user_metadata?.name === 'string'
+      : '';
+  const rawName =
+    typeof authUser.user_metadata?.name === 'string'
       ? authUser.user_metadata.name.trim()
       : '';
+  const metadataName = rawFull || rawName;
   const fallbackName = metadataName || authUser.email?.split('@')[0] || 'Student';
 
   const { data: existing, error: selectErr } = await client
